@@ -15,6 +15,7 @@ import {
   MaybeContextualArg,
   noValidateOnCreate,
   noValidateOnCreateUpdate,
+  cascadeDelete,
   OrderDirection,
   Paginator,
   PersistenceKeys,
@@ -38,6 +39,7 @@ import {
   NotFoundError,
   onCreate,
   onCreateUpdate,
+  onUpdate,
   OperationKeys,
   PrimaryKeyType,
   readonly,
@@ -451,6 +453,51 @@ export class TypeORMAdapter extends Adapter<
     }
   }
 
+  /**
+   * @description Normalizes scalar primary keys in list relations.
+   * @summary TypeORM `save` only links relations when the value carries the
+   * related model's primary key, so arrays of scalar pks (`oneToMany` /
+   * `manyToMany`) are converted to `{ [pk]: value }` objects. Models and
+   * already-shaped relation objects are left untouched.
+   * @private
+   */
+  private normalizeListRelations<M extends Model>(
+    m: Constructor<M>,
+    model: Record<string, any>
+  ): Record<string, any> {
+    const relations = Model.relations(m);
+    if (!Array.isArray(relations) || !relations.length) return model;
+
+    let record: Record<string, any> = model;
+    for (const key of relations) {
+      const value = (model as Record<string, any>)[key];
+      if (!Array.isArray(value) || !value.length) continue;
+      if (!value.some((el) => el !== null && typeof el !== "object")) continue;
+
+      const meta = Model.relations(
+        m,
+        key as keyof M
+      ) as ExtendedRelationsMetadata;
+      if (
+        meta.key !== PersistenceKeys.ONE_TO_MANY &&
+        meta.key !== PersistenceKeys.MANY_TO_MANY
+      )
+        continue;
+
+      const related =
+        typeof meta.class === "function" && !(meta.class as any).name
+          ? (meta.class as any)()
+          : (meta.class as Constructor<any>);
+      const relPk = Model.pk(related) as string;
+
+      if (record === model) record = { ...model };
+      record[key] = value.map((el: any) =>
+        el === null || typeof el === "object" ? el : { [relPk]: el }
+      );
+    }
+    return record;
+  }
+
   override prepare<M extends Model>(
     model: M,
     child = false,
@@ -532,7 +579,19 @@ export class TypeORMAdapter extends Adapter<
       });
     }
 
-    return new (clazz as Constructor<M>)(obj);
+    return new (clazz as Constructor<M>)(
+      // DB NULL for a column means "not set": models read it back as
+      // `undefined`, like a property that was never set (the same
+      // normalization as core's `Adapter.revert`). Only top-level values;
+      // nulls inside serialized values are data and stay.
+      Object.entries(obj).reduce(
+        (accum: Record<string, any>, [key, val]) => {
+          accum[key] = val === null ? undefined : val;
+          return accum;
+        },
+        {}
+      )
+    );
   }
 
   /**
@@ -566,7 +625,7 @@ export class TypeORMAdapter extends Adapter<
       }
     }
     try {
-      return await repo.save(model as any);
+      return await repo.save(this.normalizeListRelations(m, model) as any);
     } catch (e: unknown) {
       throw this.parseError(e as Error);
     }
@@ -642,7 +701,7 @@ export class TypeORMAdapter extends Adapter<
     await this.read(m, id, ctx);
     try {
       const repo = this.getRepository(m, ctx);
-      return repo.save(model as any);
+      return repo.save(this.normalizeListRelations(m, model) as any);
     } catch (e: unknown) {
       throw this.parseError(e as Error);
     }
@@ -1776,15 +1835,24 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
             cascade:
               cascade.update === Cascade.CASCADE ||
               cascade.delete === Cascade.CASCADE,
-            onDelete: cascade.delete ? "CASCADE" : "DEFAULT",
+            // The FK lives on this (owner) row. The framework's cascade
+            // metadata deletes related rows itself (`oneToOneOnDelete` /
+            // `cascadeDelete`); a DB-level ON DELETE CASCADE here would
+            // delete the OWNER when the target is removed.
+            onDelete: cascade.delete ? "SET NULL" : "DEFAULT",
             onUpdate: cascade.update ? "CASCADE" : "DEFAULT",
             nullable: true,
             eager: populate,
           };
           return apply(
+            // The flavoured definition REPLACES the core relation decorator.
+            // TypeORM persists relations natively (create/update/populate), so
+            // only the framework-level cascade of REMOVED related rows on
+            // update is registered here (`cascadeDelete`, both guards CASCADE).
             prop(),
             relation(PersistenceKeys.ONE_TO_ONE, metadata),
             type([clazz, String, Number, BigInt]),
+            onUpdate(cascadeDelete, metadata, { priority: 80 }),
             propMetadata(PersistenceKeys.ONE_TO_ONE, metadata),
             OneToOne(
               () => {
@@ -1837,9 +1905,12 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
           if (fk) meta.name = fk;
 
           const decorators = [
+            // See oneToOne above: TypeORM handles the relation natively; only
+            // the framework cascade of removed related rows is registered.
             prop(),
             relation(PersistenceKeys.ONE_TO_MANY, meta),
             list(clazz),
+            onUpdate(cascadeDelete, meta, { priority: 80 }),
             propMetadata(PersistenceKeys.ONE_TO_MANY, meta),
             function OneToManyWrapper(obj: any, prop: any): any {
               const ormMeta: RelationOptions = {
@@ -1925,7 +1996,8 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
             cascade:
               cascade.update === Cascade.CASCADE ||
               cascade.delete === Cascade.CASCADE,
-            onDelete: cascade.delete ? "CASCADE" : "NO ACTION",
+            // The FK lives on this (owner) row: see oneToOne above.
+            onDelete: cascade.delete ? "SET NULL" : "NO ACTION",
             onUpdate: cascade.update ? "CASCADE" : "NO ACTION",
             nullable: true,
             eager: populate,
@@ -2011,8 +2083,11 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
             eager: populate,
           };
           return apply(
+            // See oneToOne above: TypeORM handles the relation natively; only
+            // the framework cascade of removed related rows is registered.
             relation(PersistenceKeys.MANY_TO_MANY, metadata),
             list(clazz),
+            onUpdate(cascadeDelete, metadata, { priority: 80 }),
             propMetadata(PersistenceKeys.MANY_TO_MANY, metadata),
             ManyToMany(
               () => {

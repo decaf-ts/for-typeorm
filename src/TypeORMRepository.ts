@@ -374,7 +374,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       );
     let oldModel: M | undefined;
     if (ctx.get("applyUpdateValidation")) {
-      oldModel = await this.read(pk as string, ctx);
+      oldModel = await this.read(pk as any, ctx);
       if (ctx.get("mergeForUpdate"))
         model = Model.merge(oldModel, model, this.class);
     }
