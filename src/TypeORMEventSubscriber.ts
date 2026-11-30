@@ -55,6 +55,23 @@ export class TypeORMEventSubscriber implements EntitySubscriberInterface {
   }
 
   /**
+   * @description Detaches this subscriber from its TypeORM DataSource
+   * @summary Removes this subscriber from the DataSource subscriber list so
+   * TypeORM stops invoking it. The adapter captured at construction time is
+   * used because the dispatch's adapter reference is already cleared when the
+   * asynchronous close runs.
+   * @return {void}
+   */
+  detach(): void {
+    const subscribers = (this.adapter.client as any)?.subscribers as
+      | Array<any>
+      | undefined;
+    if (!subscribers) return;
+    const idx = subscribers.indexOf(this);
+    if (idx >= 0) subscribers.splice(idx, 1);
+  }
+
+  /**
    * @description Handles post-insert events.
    * @summary Notifies observers about a create operation for the inserted entity.
    * @param {InsertEvent<any>} event The TypeORM insert event.
