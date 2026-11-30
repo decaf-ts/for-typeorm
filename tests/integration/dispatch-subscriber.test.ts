@@ -6,6 +6,7 @@ import { model, ModelArg } from "@decaf-ts/decorator-validation";
 import { TypeORMFlavour } from "../../src/constants";
 import { TypeORMBaseModel } from "./baseModel";
 import { TypeORMDispatch } from "../../src/TypeORMDispatch";
+import { TypeORMAdapter } from "../../src/TypeORMAdapter";
 import { Constructor, Metadata, uses } from "@decaf-ts/decoration";
 import { ContextualArgs } from "@decaf-ts/core";
 import { Context } from "@decaf-ts/db-decorators";
@@ -132,5 +133,95 @@ describe("TypeORMDispatch.notificationHandler", () => {
     );
     // restore to avoid side effects
     (dispatch as any).updateObservers = original;
+  });
+
+  it("ignores late notifications once the dispatch has no adapter", async () => {
+    const dispatch = new TypeORMDispatch();
+
+    // This is the state left by `Adapter.unObserve()`: the adapter is cleared
+    // immediately, while the asynchronous close (and subscriber detach) has not
+    // run yet. A TypeORM event arriving in that window must not throw.
+    await expect(
+      (dispatch as any).notificationHandler(
+        SubscriberModel,
+        OperationKeys.CREATE,
+        1
+      )
+    ).resolves.toBeUndefined();
+  });
+});
+
+describe("TypeORMDispatch.close", () => {
+  it("detaches the subscriber even when the adapter was already cleared", async () => {
+    const dispatch = new TypeORMDispatch();
+    const subscribers: any[] = [];
+    const adapter = { client: { subscribers } } as any;
+    const subscriber = new TypeORMEventSubscriber(adapter, () => undefined);
+    subscribers.push(subscriber);
+    (dispatch as any).subscriber = subscriber;
+    // `Adapter.unObserve()` clears this synchronously before close() runs.
+    (dispatch as any).adapter = undefined;
+
+    const closing = (dispatch as any).close();
+    // Detach happens synchronously, before the first await, so a new observer
+    // registering while close is still running cannot inherit a stale subscriber.
+    expect(subscribers).not.toContain(subscriber);
+    await closing;
+
+    expect((dispatch as any).subscriber).toBeUndefined();
+  });
+});
+
+describe("TypeORMDispatch lifecycle", () => {
+  it("detaches on last observer and survives the next write (PTP-1196 regression)", async () => {
+    const alias = `typeorm-dispatch-regression-${Date.now()}-${Math.random()
+      .toString(36)
+      .slice(2)}`;
+    const adapter = new TypeORMAdapter(
+      {
+        type: "postgres",
+        host: "localhost",
+        port: 5432,
+        username: "test",
+        password: "test",
+        database: "test",
+      } as any,
+      alias
+    );
+
+    // Drive the dispatch without a real DataSource: it only needs the
+    // subscriber list and an initialized client.
+    const subscribers: any[] = [];
+    (adapter as any)._client = {
+      isInitialized: true,
+      subscribers,
+      initialize: async () => undefined,
+    };
+
+    const observer = { refresh: async () => undefined };
+    const unsubscribe = adapter.observe(observer);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    const dispatch = (adapter as any).dispatch as TypeORMDispatch;
+    const subscriber = (dispatch as any)
+      .subscriber as TypeORMEventSubscriber;
+    expect(subscriber).toBeDefined();
+    expect(subscribers).toContain(subscriber);
+
+    // Last observer leaves. `Adapter.unObserve()` clears the dispatch adapter
+    // synchronously, then close() runs asynchronously.
+    unsubscribe();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // The stale subscriber must be gone; otherwise it stays registered on the
+    // DataSource forever and crashes the process on the next write.
+    expect(subscribers).not.toContain(subscriber);
+    expect((dispatch as any).subscriber).toBeUndefined();
+
+    // A write already in flight can still invoke the old subscriber. It must be
+    // ignored, not throw "Adapter not set yet" as an unhandled rejection.
+    await expect(
+      (subscriber as any).handler(SubscriberModel, OperationKeys.CREATE, 1)
+    ).resolves.toBeUndefined();
   });
 });

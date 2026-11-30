@@ -83,6 +83,17 @@ export class TypeORMDispatch extends Dispatch<
     ids: EventIds,
     ...args: ContextualArgs<TypeORMContext>
   ): Promise<void> {
+    // A TypeORM subscriber can still be registered for a dispatch that was
+    // already unobserved (the adapter is cleared synchronously by
+    // `Adapter.unObserve()` before the asynchronous `close()` detaches the
+    // subscriber). Such late events must be ignored: `logCtx()` throws when no
+    // adapter is set, and an unhandled rejection here kills the process.
+    if (!this.adapter) {
+      this.log.verbose(
+        `No adapter observed for dispatch; ignoring ${operation} for ${table}`
+      );
+      return;
+    }
     const { log, ctxArgs } = this.logCtx(args, this.notificationHandler);
     try {
       // Notify observers
@@ -251,21 +262,20 @@ END;`
   override async close(
     ...ctxArgs: [...any[], TypeORMContext]
   ): Promise<void> {
-    // Supersede (and wait for) a start still in flight first, so it cannot
-    // attach the subscriber again after it was detached.
+    // Detach before the first await. `Adapter.unObserve()` clears the dispatch
+    // adapter synchronously after invoking close, and `super.close()` bumps the
+    // listening generation synchronously below, so a start still in flight is
+    // superseded and cannot attach the subscriber again after this point.
+    this.detachSubscriber();
     await super.close(...ctxArgs);
-    await this.detachSubscriber();
   }
 
-  private async detachSubscriber(): Promise<void> {
-    if (!this.subscriber || !this.adapter) return;
-    const subscribers = (this.adapter.client as any).subscribers as
-      | Array<any>
-      | undefined;
-    if (subscribers) {
-      const idx = subscribers.indexOf(this.subscriber);
-      if (idx >= 0) subscribers.splice(idx, 1);
-    }
+  private detachSubscriber(): void {
+    // The dispatch adapter is cleared synchronously by `Adapter.unObserve()`
+    // before this asynchronous close can run, so it cannot be used here. The
+    // subscriber keeps the adapter it was registered on; use that reference.
+    if (!this.subscriber) return;
+    this.subscriber.detach();
     this.subscriber = undefined;
   }
 
