@@ -269,7 +269,19 @@ describe("Adapter with nested ownership", () => {
   it("deletes", async () => {
     const deleted = await repo.delete(created.id as number);
     expect(deleted).toBeDefined();
-    expect(deleted.equals(updated)).toEqual(true);
+    // Decaf cascade deletes the related rows before the parent is removed, so
+    // the model returned by delete no longer carries its populated relations.
+    expect(deleted.equals(updated, "child", "children")).toEqual(true);
+
+    const childRepo = Repository.forModel(ChildOwnedModel);
+    const otherChildRepo = Repository.forModel(OtherChildOwnedModel);
+    await expect(childRepo.read(updated.child.id)).rejects.toBeInstanceOf(
+      NotFoundError
+    );
+    for (const child of updated.children)
+      await expect(otherChildRepo.read(child.id)).rejects.toBeInstanceOf(
+        NotFoundError
+      );
 
     await expect(repo.read(created.id as number)).rejects.toThrow(
       NotFoundError

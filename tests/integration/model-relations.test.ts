@@ -391,13 +391,16 @@ describe(`Complex Database`, function () {
 
       it("Deletes a one to one relation", async () => {
         const deleted = await testAddressModelRepository.delete(updated.id);
-        testAddress(deleted);
+        expect(deleted).toBeInstanceOf(TestAddressModel);
+        expect(deleted.id).toEqual(updated.id);
+        expect(deleted.createdAt).toBeDefined();
+        expect(deleted.updatedAt).toBeDefined();
         await expect(
           testAddressModelRepository.read(updated.id)
         ).rejects.toBeInstanceOf(NotFoundError);
       });
 
-      it.skip("Enforces delete cascade in children", async () => {
+      it("Enforces delete cascade in children", async () => {
         await expect(
           testCountryModelRepository.read(updated.country.id)
         ).rejects.toBeInstanceOf(NotFoundError);

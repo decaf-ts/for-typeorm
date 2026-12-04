@@ -16,6 +16,8 @@ import {
   noValidateOnCreate,
   noValidateOnCreateUpdate,
   cascadeDelete,
+  oneToManyOnDelete,
+  oneToOneOnDelete,
   OrderDirection,
   Paginator,
   PersistenceKeys,
@@ -39,6 +41,7 @@ import {
   NotFoundError,
   onCreate,
   onCreateUpdate,
+  onDelete,
   onUpdate,
   OperationKeys,
   PrimaryKeyType,
@@ -161,6 +164,58 @@ export type TypeORMAdapterOptions = DataSourceOptions & {
   sessionBinding?: TypeORMContextSessionBinding;
 };
 
+// The FK lives on the many-to-one/one-to-one owner, but decaf lets either side
+// of the pair declare cascade intent. Upgrade the owner's FK actions to the
+// union of both sides before TypeORM builds its metadata; never downgrade.
+function reconcileRelationCascadeActions(): void {
+  const relations = getMetadataArgsStorage().relations;
+  const resolveTarget = (target: any): any => {
+    if (typeof target !== "function") return target;
+    if (target.name) return target;
+    try {
+      return target();
+    } catch {
+      return undefined;
+    }
+  };
+
+  for (const relation of relations) {
+    if (
+      relation.relationType !== "many-to-one" &&
+      relation.relationType !== "one-to-one"
+    )
+      continue;
+    if (!relation.options) continue;
+
+    const owner = relation.target;
+    const referenced = resolveTarget(relation.type);
+    if (!owner || !referenced) continue;
+
+    const inverses = relations.filter((candidate) => {
+      if (candidate === relation || !candidate.options) return false;
+      if (
+        candidate.relationType !== "one-to-many" &&
+        candidate.relationType !== "one-to-one"
+      )
+        return false;
+      if (candidate.target !== referenced) return false;
+      return resolveTarget(candidate.type) === owner;
+    });
+    if (!inverses.length) continue;
+
+    for (const inverse of inverses) {
+      const inverseDelete = inverse.options.onDelete;
+      const inverseUpdate = inverse.options.onUpdate;
+      const deleteCascades =
+        inverseDelete === "CASCADE" || inverseDelete === "SET NULL";
+      if (deleteCascades && relation.options.onDelete !== "CASCADE")
+        relation.options.onDelete = "SET NULL";
+      if (inverseUpdate === "CASCADE" && relation.options.onUpdate !== "CASCADE")
+        relation.options.onUpdate = "CASCADE";
+    }
+  }
+}
+
 export async function createdByOnTypeORMCreateUpdate<
   M extends Model,
   R extends TypeORMRepository<M>,
@@ -225,6 +280,7 @@ export class TypeORMAdapter extends Adapter<
   private readonly _sessionBinding?: TypeORMContextSessionBinding;
 
   override getClient(): DataSource {
+    reconcileRelationCascadeActions();
     const models = Adapter.models(this.alias);
     const entities = models.map(Metadata.constr);
     return new DataSource(
@@ -1839,19 +1895,23 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
             // metadata deletes related rows itself (`oneToOneOnDelete` /
             // `cascadeDelete`); a DB-level ON DELETE CASCADE here would
             // delete the OWNER when the target is removed.
-            onDelete: cascade.delete ? "SET NULL" : "DEFAULT",
-            onUpdate: cascade.update ? "CASCADE" : "DEFAULT",
+            onDelete:
+              cascade.delete === Cascade.CASCADE ? "SET NULL" : "NO ACTION",
+            onUpdate:
+              cascade.update === Cascade.CASCADE ? "CASCADE" : "NO ACTION",
             nullable: true,
             eager: populate,
           };
           return apply(
             // The flavoured definition REPLACES the core relation decorator.
             // TypeORM persists relations natively (create/update/populate), so
-            // only the framework-level cascade of REMOVED related rows on
-            // update is registered here (`cascadeDelete`, both guards CASCADE).
+            // the framework-level cascades are registered here: removed related
+            // rows on update (`cascadeDelete`) and related rows on delete
+            // (`oneToOneOnDelete`), both guarded by Cascade.CASCADE in core.
             prop(),
             relation(PersistenceKeys.ONE_TO_ONE, metadata),
             type([clazz, String, Number, BigInt]),
+            onDelete(oneToOneOnDelete, metadata, { priority: 70 }),
             onUpdate(cascadeDelete, metadata, { priority: 80 }),
             propMetadata(PersistenceKeys.ONE_TO_ONE, metadata),
             OneToOne(
@@ -1905,11 +1965,13 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
           if (fk) meta.name = fk;
 
           const decorators = [
-            // See oneToOne above: TypeORM handles the relation natively; only
-            // the framework cascade of removed related rows is registered.
+            // See oneToOne above: TypeORM handles the relation natively; the
+            // framework cascades of removed related rows on update and related
+            // rows on delete are registered here.
             prop(),
             relation(PersistenceKeys.ONE_TO_MANY, meta),
             list(clazz),
+            onDelete(oneToManyOnDelete, meta, { priority: 70 }),
             onUpdate(cascadeDelete, meta, { priority: 80 }),
             propMetadata(PersistenceKeys.ONE_TO_MANY, meta),
             function OneToManyWrapper(obj: any, prop: any): any {
@@ -1917,8 +1979,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
                 cascade:
                   cascade.update === Cascade.CASCADE ||
                   cascade.delete === Cascade.CASCADE,
-                onDelete: cascade.delete ? "CASCADE" : "DEFAULT",
-                onUpdate: cascade.update ? "CASCADE" : "DEFAULT",
+                onDelete:
+                  cascade.delete === Cascade.CASCADE ? "CASCADE" : "NO ACTION",
+                onUpdate:
+                  cascade.update === Cascade.CASCADE ? "CASCADE" : "NO ACTION",
                 nullable: true,
                 eager: populate,
               };
@@ -1997,8 +2061,10 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
               cascade.update === Cascade.CASCADE ||
               cascade.delete === Cascade.CASCADE,
             // The FK lives on this (owner) row: see oneToOne above.
-            onDelete: cascade.delete ? "SET NULL" : "NO ACTION",
-            onUpdate: cascade.update ? "CASCADE" : "NO ACTION",
+            onDelete:
+              cascade.delete === Cascade.CASCADE ? "SET NULL" : "NO ACTION",
+            onUpdate:
+              cascade.update === Cascade.CASCADE ? "CASCADE" : "NO ACTION",
             nullable: true,
             eager: populate,
           };
@@ -2077,16 +2143,20 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
             cascade:
               cascade.update === Cascade.CASCADE ||
               cascade.delete === Cascade.CASCADE,
-            onDelete: cascade.delete ? "CASCADE" : "DEFAULT",
-            onUpdate: cascade.update ? "CASCADE" : "DEFAULT",
+            onDelete:
+              cascade.delete === Cascade.CASCADE ? "CASCADE" : "NO ACTION",
+            onUpdate:
+              cascade.update === Cascade.CASCADE ? "CASCADE" : "NO ACTION",
             nullable: true,
             eager: populate,
           };
           return apply(
-            // See oneToOne above: TypeORM handles the relation natively; only
-            // the framework cascade of removed related rows is registered.
+            // See oneToOne above: TypeORM handles the relation natively; the
+            // framework cascades of removed related rows on update and related
+            // rows on delete are registered here.
             relation(PersistenceKeys.MANY_TO_MANY, metadata),
             list(clazz),
+            onDelete(oneToManyOnDelete, metadata, { priority: 70 }),
             onUpdate(cascadeDelete, metadata, { priority: 80 }),
             propMetadata(PersistenceKeys.MANY_TO_MANY, metadata),
             ManyToMany(
