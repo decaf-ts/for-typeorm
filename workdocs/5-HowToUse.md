@@ -580,6 +580,7 @@ The TypeORM adapter wires Decaf decorators into TypeORM metadata automatically o
 | @model() + @table(name?) | @Entity({ name })                                                                                                                  | Decaf models are entities; when no name is provided, TypeORM uses the class/table naming strategy. |
 | @pk({ type, generated? }) | @PrimaryGeneratedColumn() or @PrimaryColumn()                                                                                      | Generated numeric/bigint keys map to PrimaryGeneratedColumn; otherwise PrimaryColumn with the given type. |
 | @column(name?) | @Column({ name })                                                                                                                  | Additional type/length/precision options flow through from the Decaf type metadata. |
+| @date(format?) | @Column({ type })                                                                                                                  | Persists a date property as a column typed from the decaf format: date-only (e.g. `yyyy-MM-dd`) => SQL `date`; a format with time tokens (or no format, using the default `dd-MM-yyyy HH:mm:ss:S`) => timestamp. Merges with `@column()` into one column; an explicit `@type(...)` still overrides. |
 | @unique() | @Column({ unique: true })                                                                                                          | Marks the column as unique. |
 | @required() | @Column({ nullable: false })                                                                                                       | Forces NOT NULL at the column level. |
 | (no @required()) | @Column({nullable: true})                                                                                   | Column nullability follows TypeORM defaults unless overridden by other constraints/validators. |
@@ -591,6 +592,47 @@ The TypeORM adapter wires Decaf decorators into TypeORM metadata automatically o
 | @oneToMany(() => Clazz, cascade, populate, joinOpts?) | @OneToMany(() => Clazz, inversePropertyResolver, { cascade, onDelete, onUpdate, eager, nullable: true })                           | Inverse side of many-to-one; no JoinColumn/JoinTable applied. |
 | @manyToMany(() => Clazz, cascade, populate, joinTableOpts?) | @ManyToMany(() => Clazz, { cascade, onDelete, onUpdate, eager, nullable: true }) + @JoinTable(joinTableOpts?)                      | Owning side applies JoinTable. |
 | @index(directionsOrName?, compositionsOrName?) | @Index()                                                                                                                           | Single or composite indexes are registered; when compositions are present, Index([prop, ...compositions]). |
+
+
+### Date columns (`@date`)
+
+`@date(format?)` (from `@decaf-ts/decorator-validation`) is wired into TypeORM metadata through the same decorator-registration path as the other column decorators, so a `@date` property is persisted as a real column even without `@column()`. The SQL column type follows the decaf format family:
+
+- a **date-only** format (for example `yyyy-MM-dd`) maps to SQL `date`;
+- any **time token** (`H`/`h` hours, `m`/`s` minutes/seconds, `S` milliseconds) maps to a datetime/timestamp column (TypeORM design type `Date`, i.e. `timestamp without time zone` on Postgres);
+- `@date()` with **no format** uses decaf's default `dd-MM-yyyy HH:mm:ss:S`, which carries time tokens and therefore maps to a timestamp.
+
+An explicit `@type(...)` still overrides the format-derived type; write it below `@column()` so it applies first and becomes the effective accepted type (as on `recordedOn` below). `@date()` and `@column()` register through `aggregateOrNewColumn`, so `@date() + @column()` produces exactly one column; `@transient()` suppresses the column and `@readonly()` marks it as not updated after insert, exactly as on a plain column.
+
+```ts
+import { Model, date, model, type } from "@decaf-ts/decorator-validation";
+import { column, pk, table, uses } from "@decaf-ts/core";
+
+@uses(TypeORMFlavour)
+@table("event")
+@model()
+class Event extends Model {
+  @pk({ type: "Number" })
+  id!: number;
+
+  // date-only format -> SQL `date`
+  @date("yyyy-MM-dd")
+  day!: Date;
+
+  // time-bearing format -> timestamp; `@date() + @column()` is one column
+  @date("dd-MM-yyyy HH:mm:ss:S")
+  @column()
+  occurredAt!: Date;
+
+  // explicit @type("date") overrides the format-derived type
+  @date("dd-MM-yyyy HH:mm:ss:S")
+  @column()
+  @type("date")
+  recordedOn!: Date;
+}
+```
+
+`@createdAt()` / `@updatedAt()` are unaffected: their timestamp chapter uses a time-bearing format, so they remain timestamp columns and keep auto-populating on insert and auto-updating on update.
 
 
 ## Migration lifecycle (Nano + TypeORM)
