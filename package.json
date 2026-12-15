@@ -1,6 +1,6 @@
 {
   "name": "@decaf-ts/for-typeorm",
-  "version": "1.1.0",
+  "version": "1.1.2",
   "description": "decaf typeorm wrapper",
   "type": "module",
   "exports": {
@@ -103,7 +103,7 @@
     "pg": "^8.16.3"
   },
   "dependencies": {
-    "@decaf-ts/core": "^1.0.0",
+    "@decaf-ts/core": "^1.1.2",
     "@decaf-ts/db-decorators": "^1.0.0",
     "@decaf-ts/decoration": "^1.0.0",
     "@decaf-ts/decorator-validation": "^1.26.1",
