@@ -151,4 +151,29 @@ describe("TypeORM observer event matching (live db)", () => {
     baseRepo.unObserve(baseObserver);
     uiRepo.unObserve(uiObserver);
   });
+
+  it("notifies the observer when a remote event identifies the model by name", async () => {
+    const uiMock = jest.fn();
+    const uiObserver: Observer = { refresh: uiMock };
+    uiRepo.observe(uiObserver);
+
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    await adapter.updateObservers(Token.name, OperationKeys.CREATE, 1, ctx);
+    await flush();
+
+    expect(uiMock).toHaveBeenCalled();
+    expect(uiMock.mock.calls[0][1]).toBe(OperationKeys.CREATE);
+    uiRepo.unObserve(uiObserver);
+  });
+
+  it("matches event filters by table name and by model name", async () => {
+    const ctx = await adapter.context(OperationKeys.CREATE, {}, Token);
+    const filter = uiRepo.filters.onlyOnCreate;
+
+    expect(filter("token", OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter(Token.name, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter(Token, OperationKeys.CREATE, 1, ctx)).toBe(true);
+    expect(filter("unrelated", OperationKeys.CREATE, 1, ctx)).toBe(false);
+    expect(filter(Token.name, OperationKeys.UPDATE, 1, ctx)).toBe(false);
+  });
 });
