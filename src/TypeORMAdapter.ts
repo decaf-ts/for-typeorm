@@ -802,11 +802,17 @@ export class TypeORMAdapter extends Adapter<
 
   /**
    * @description Deletes a record from the database
-   * @summary Abstract method that must be implemented to delete a record
-   * @param {string} tableName - The name of the table
-   * @param {string|number} id - The ID of the record
-   * @param {string} pk - Additional arguments
-   * @return A promise that resolves to the deleted record
+   * @summary Loads the model by primary key and removes it through TypeORM's
+   * entity-aware `repository.remove()`. Because `remove()` clears the primary
+   * key on the instance it receives, removal runs on a prototype-preserving
+   * shallow copy so the returned model keeps its original primary key and
+   * fields. Nested relation objects are shared by reference with the copy.
+   * @template M - The model type.
+   * @param {Constructor<M>} m - The model constructor identifying the table and metadata.
+   * @param {PrimaryKeyType} id - The primary key of the record to delete.
+   * @param {...any[]} args - Optional contextual arguments used to resolve the TypeORM context.
+   * @returns {Promise<Record<string, any>>} A promise that resolves to the untouched model (including its primary key).
+   * @throws {BaseError} If reading or removing the record fails, the error is converted through `parseError`.
    */
   override async delete<M extends Model>(
     m: Constructor<M>,
@@ -817,8 +823,14 @@ export class TypeORMAdapter extends Adapter<
     const model = await this.read(m, id, ctx);
     try {
       const repo = this.getRepository(m, ctx);
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const res = await repo.delete(id as any);
+      // TypeORM's remove() clears the primary key on the instance it removes,
+      // so delete a shallow copy and return the untouched model. Nested
+      // relation objects are still shared by reference.
+      const copy = Object.assign(
+        Object.create(Object.getPrototypeOf(model)),
+        model
+      );
+      await repo.remove(copy as any);
       return model;
     } catch (e: unknown) {
       throw this.parseError(e as Error);
@@ -885,6 +897,23 @@ export class TypeORMAdapter extends Adapter<
     return result;
   }
 
+  /**
+   * @description Deletes multiple records from the database
+   * @summary Returns an empty array without touching the database when `ids`
+   * is empty. Otherwise loads the matching models with `readAll()` and removes
+   * them through TypeORM's entity-aware `repository.remove()`. Because
+   * `remove()` clears the primary key on the instances it receives, removal
+   * runs on prototype-preserving shallow copies so every returned model keeps
+   * its original primary key and fields. Nested relation objects are shared by
+   * reference with the copies. Only models found by `readAll()` are removed
+   * and returned.
+   * @template M - The model type.
+   * @param {Constructor<M>} m - The model constructor identifying the table and metadata.
+   * @param {PrimaryKeyType[]} ids - The primary keys of the records to delete.
+   * @param {...any[]} args - Optional contextual arguments used to resolve the TypeORM context.
+   * @returns {Promise<Array<Record<string, any>>>} A promise that resolves to the untouched models (including their primary keys).
+   * @throws {BaseError} If reading or removing the records fails, the error is converted through `parseError`.
+   */
   override async deleteAll<M extends Model>(
     m: Constructor<M>,
     ids: PrimaryKeyType[],
@@ -897,8 +926,13 @@ export class TypeORMAdapter extends Adapter<
     try {
       const repo = this.getRepository(m, ctx);
       const models = await this.readAll(m, ids, ...ctxArgs);
-      const pk = Model.pk(m) as string;
-      await repo.delete({ [pk]: In(ids) } as any);
+      // TypeORM's remove() clears the primary key on the instances it removes,
+      // so remove shallow copies and return the untouched models. Nested
+      // relation objects are still shared by reference.
+      const copies = models.map((model) =>
+        Object.assign(Object.create(Object.getPrototypeOf(model)), model)
+      );
+      await repo.remove(copies as any);
       return models;
     } catch (e: unknown) {
       throw this.parseError(e as Error);

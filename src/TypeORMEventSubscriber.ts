@@ -6,10 +6,37 @@ import {
   UpdateEvent,
 } from "typeorm";
 import { Adapter, ContextualArgs, EventIds } from "@decaf-ts/core";
-import { InternalError, OperationKeys } from "@decaf-ts/db-decorators";
-import { Constructor } from "@decaf-ts/decoration";
+import { DBKeys, InternalError, OperationKeys } from "@decaf-ts/db-decorators";
+import { Constructor, Metadata } from "@decaf-ts/decoration";
 import { TypeORMContext } from "./TypeORMAdapter";
 import { Model } from "@decaf-ts/decorator-validation";
+
+/**
+ * @description Checks whether a value is a Decaf model constructor.
+ * @summary Rejects non-functions and the built-in `Object`, `Function`, and
+ * `String` constructors, then accepts the value only when its Decaf metadata
+ * carries a non-empty `DBKeys.ID` record. Used to resolve the model
+ * constructor from TypeORM remove events before falling back to the event's
+ * metadata target.
+ * @param {unknown} candidate - The value to inspect.
+ * @returns {boolean} `true` when the value is a constructor with non-empty `DBKeys.ID` metadata, otherwise `false`.
+ * @function isDecafModelConstructor
+ * @memberOf module:for-typeorm
+ * @private
+ */
+function isDecafModelConstructor(candidate: unknown): candidate is Constructor {
+  if (typeof candidate !== "function") return false;
+  if (
+    candidate === Object ||
+    candidate === Function ||
+    candidate === String
+  )
+    return false;
+  const idMeta = Metadata.get(candidate as Constructor, DBKeys.ID) as
+    | Record<string, unknown>
+    | undefined;
+  return !!idMeta && Object.keys(idMeta).length > 0;
+}
 
 /**
  * @description TypeORM event subscriber that forwards entity lifecycle events to the adapter.
@@ -73,11 +100,16 @@ export class TypeORMEventSubscriber implements EntitySubscriberInterface {
 
   /**
    * @description Handles post-insert events.
-   * @summary Notifies observers about a create operation for the inserted entity.
+   * @summary Notifies observers about a create operation for the inserted
+   * entity by forwarding the entity constructor, `OperationKeys.CREATE`,
+   * `event.entityId`, and `event.entity` to the handler. Returns without
+   * calling the handler when `event` or `event.entity` is missing, as happens
+   * for junction-table insert events that only carry a composite `entityId`.
    * @param {InsertEvent<any>} event The TypeORM insert event.
-   * @return {Promise<any>|void} A promise when async or void otherwise.
+   * @returns {Promise<void>} A promise that resolves when the create event has been forwarded or ignored.
    */
   async afterInsert(event: InsertEvent<any>): Promise<any> {
+    if (!event?.entity) return;
     const constructor = event.entity.constructor;
     const ctx = await this.adapter.context(
       OperationKeys.CREATE,
@@ -95,18 +127,46 @@ export class TypeORMEventSubscriber implements EntitySubscriberInterface {
 
   /**
    * @description Handles post-remove events.
-   * @summary Notifies observers about a delete operation for the removed entity.
+   * @summary Notifies observers about a delete operation for the removed
+   * entity with the real deleted id and entity payload. Ignores junction-table
+   * remove events: when `event.metadata.target` is not a function (for example
+   * a junction table name string), or when none of the candidate constructors
+   * resolves to a Decaf model, the method returns without calling the handler.
+   * The model constructor is resolved in order from `event.databaseEntity`,
+   * `event.entity`, then `event.metadata.target`, accepting only constructors
+   * that pass `isDecafModelConstructor`. The deleted id prefers the primary
+   * key from `event.databaseEntity`, then falls back to `event.entityId`, then
+   * to the primary key on `event.entity`. The payload is
+   * `event.databaseEntity ?? event.entity ?? {}`. The handler receives the
+   * resolved constructor, `OperationKeys.DELETE`, the resolved id, the payload,
+   * and the delete context.
    * @param {RemoveEvent<any>} event The TypeORM remove event.
-   * @return {Promise<any>|void} A promise when async or void otherwise.
+   * @returns {Promise<void>} A promise that resolves when the delete event has been forwarded or ignored.
    */
   async afterRemove(event: RemoveEvent<any>): Promise<any> {
-    const constructor = event.metadata.target as Constructor;
+    const databaseEntity = event.databaseEntity as
+      | Record<string, any>
+      | undefined;
+    const entity = event.entity as Record<string, any> | undefined;
+    const target = event.metadata?.target;
+    if (typeof target !== "function") return;
+    let constructor: Constructor | undefined;
+    if (isDecafModelConstructor(databaseEntity?.constructor))
+      constructor = databaseEntity!.constructor as Constructor;
+    else if (isDecafModelConstructor(entity?.constructor))
+      constructor = entity!.constructor as Constructor;
+    else if (isDecafModelConstructor(target))
+      constructor = target as Constructor;
+    if (!constructor) return;
+    const pk = Model.pk(constructor) as string;
+    const id = databaseEntity?.[pk] ?? event.entityId ?? entity?.[pk];
+    const payload = databaseEntity ?? entity ?? {};
     const ctx = await this.adapter.context(
       OperationKeys.DELETE,
       {},
       constructor
     );
-    this.handler(constructor, OperationKeys.DELETE, "", {}, ctx);
+    this.handler(constructor, OperationKeys.DELETE, id, payload, ctx);
   }
 
   /**

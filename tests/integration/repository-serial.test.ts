@@ -209,8 +209,12 @@ describe("repositories serial", () => {
     expect(mock).toHaveBeenCalledWith(
       Metadata.constr(TestModelSerial),
       OperationKeys.DELETE,
-      "",
-      {},
+      created.id,
+      expect.objectContaining({
+        id: created.id,
+        name: "new_test_name",
+        nif: "123456789",
+      }),
       expect.any(Context)
     );
   });
