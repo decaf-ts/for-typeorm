@@ -50,8 +50,7 @@ const appOptions: DataSourceOptions = {
 };
 
 const adapter = new TypeORMAdapter(appOptions);
-// Optionally inject an existing DataSource instance
-adapter["_dataSource"] = new DataSource(appOptions);
+await adapter.initialize(); // creates/initializes the TypeORM DataSource
 ```
 
 ## Define a model with Decaf decorators
@@ -59,21 +58,25 @@ adapter["_dataSource"] = new DataSource(appOptions);
 Use Decaf decorators (@model, @table, @pk, @column, etc.). They are wired to TypeORM automatically by this package.
 
 ```ts
-import { model, ModelArg } from "@decaf-ts/decorator-validation";
+import { Model } from "@decaf-ts/decorator-validation";
+import { model, ModelArg, required, minlength, maxlength, email, min, max, step, url } from "@decaf-ts/decorator-validation";
 import {
+  BaseModel,
   table,
   pk,
   column,
-  required,
+  index,
+  createdAt,
+  updatedAt,
   oneToOne,
   oneToMany,
   manyToOne,
   manyToMany,
+  Cascade,
   Repository,
-  uses,
 } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
 import { TypeORMFlavour, TypeORMRepository } from "@decaf-ts/for-typeorm";
-import { Cascade } from "@decaf-ts/db-decorators";
 
 /**
  * User ↔ Profile: one-to-one
@@ -114,7 +117,7 @@ class AppUser extends Model {
     () => UserProfile,
     {
       update: Cascade.CASCADE,
-      delete: Cascade.SET_NULL,
+      delete: Cascade.NONE,
     },
     true // populate
   )
@@ -164,7 +167,7 @@ class UserProfile extends Model {
   
   @column("created_at")
   @createdAt()
-  updatedAt: Date;
+  createdAt: Date;
   
   @column("updated_at")
   @updatedAt()
@@ -214,7 +217,7 @@ class Post extends Model {
     () => AppUser,
     {
       update: Cascade.NONE,
-      delete: Cascade.SET_NULL,
+      delete: Cascade.NONE,
     },
     false // only one side of the relation can be eager
   )
@@ -305,16 +308,23 @@ const fetched = await userRepo.read(createdUser.id);
 ## Repository CRUD operations
 
 ```ts
-import { OperationKeys } from "@decaf-ts/db-decorators";
-import { Observer } from "@decaf-ts/core";
+import { Observer, Repository } from "@decaf-ts/core";
+import { TypeORMRepository } from "@decaf-ts/for-typeorm";
+
+const repo: TypeORMRepository<AppUser> = Repository.forModel(AppUser);
 
 // Observe changes
-const mock = jest.fn(); // or any function
-const observer: Observer = { refresh: (...args) => Promise.resolve(mock(...args)) };
+const observer: Observer = {
+  async refresh(...args) {
+    console.log("changed", ...args);
+  },
+};
 repo.observe(observer);
 
 // Create
-const created = await repo.create(new User({ name: "Alice", nif: "123456789" }));
+const created = await repo.create(
+  new AppUser({ name: "Alice", email: "alice@example.com", profile: { age: 30 } })
+);
 // Read
 const fetched = await repo.read(created.id);
 // Update
@@ -325,12 +335,12 @@ await repo.delete(updated.id);
 
 // Bulk operations
 const many = [
-  new User({ name: "u1", nif: "111111111" }),
-  new User({ name: "u2", nif: "222222222" }),
+  new AppUser({ name: "u1", email: "u1@example.com", profile: { age: 21 } }),
+  new AppUser({ name: "u2", email: "u2@example.com", profile: { age: 22 } }),
 ];
 const createdAll = await repo.createAll(many);
 const readAll = await repo.readAll(createdAll.map(u => u.id));
-const updatedAll = await repo.updateAll(readAll.map(u => ({ ...u, name: u.name + "!" }) as User));
+const updatedAll = await repo.updateAll(readAll.map(u => ({ ...u, name: u.name + "!" }) as AppUser));
 await repo.deleteAll(updatedAll.map(u => u.id));
 ```
 
@@ -450,8 +460,8 @@ const adapter = new TypeORMAdapter({
 ```typescript
 import { TypeORMRepository } from "@decaf-ts/for-typeorm"
 // Access the underlying TypeORM Repository
-const repo: TypeORMRepository = Repository.forModel(User);
-const nativeRepo = repo.nativeRepository();
+const repo: TypeORMRepository<AppUser> = Repository.forModel(AppUser);
+const nativeRepo = repo.nativeRepo();
 
 // Or build a TypeORM query using queryBuilder()
 const qb = repo.queryBuilder<User>(); // returns a QueryBuilder<User>
@@ -462,12 +472,12 @@ const rows = await qb.select("user").where({ name: "Alice" }).getMany();
 
 ```ts
 import { Operator, Condition, Repository } from "@decaf-ts/core";
-const repo: TypeORMRepository = Repository.forModel(User);
+const repo: TypeORMRepository<AppUser> = Repository.forModel(AppUser);
 
 // Build a Decaf statement and paginate
 const stmt = repo
   .select()
-  .where(Condition.attr<User>("name").eq("Alice"))
+  .where(Condition.attribute<AppUser>("name").eq("Alice"))
   .orderBy("id")
   .paginate(10); // TypeORMPaginator under the hood
 
@@ -480,38 +490,31 @@ const page1 = await stmt.page(1); // User[]
 Description: Subscribe to TypeORM entity events and notify Decaf observers on CREATE/UPDATE/DELETE. Based on tests/integration/dispatch-subscriber.test.ts and tests/integration/dispatch-delete-id.integration.test.ts.
 
 ```ts
-import { TypeORMDispatch, TypeORMAdapter } from "@decaf-ts/for-typeorm";
+import { TypeORMAdapter } from "@decaf-ts/for-typeorm";
 import { Repository, Observer } from "@decaf-ts/core";
 import { OperationKeys } from "@decaf-ts/db-decorators";
 import { DataSourceOptions } from "typeorm";
 
-// Assume you already created the DB and user
 const options: DataSourceOptions = { /* postgres options */ } as any;
 const adapter = new TypeORMAdapter(options);
+await adapter.initialize();
 
-// Observe repository changes
-const repo = Repository.forModel(User);
-const spy = jest.fn();
-const observer: Observer = { refresh: (t, op, ids, payload) => Promise.resolve(spy(t, op, ids, payload)) };
+// Observe repository changes; the adapter's Dispatch is wired automatically for TypeORM
+const repo = Repository.forModel(AppUser);
+const received: any[] = [];
+const observer: Observer = {
+  async refresh(table, operation, ids, payload) {
+    received.push({ table, operation, ids, payload });
+  },
+};
 repo.observe(observer);
 
-// Start dispatch
-const dispatch = new TypeORMDispatch();
-await dispatch.observe(adapter, options);
-
-// After create/update/delete through the repo, your observer will be notified
-await repo.create(new User({ name: "Bob", nif: "999999990" }));
-expect(spy).toHaveBeenCalledWith(repo.table, OperationKeys.CREATE, expect.any(Array));
-
-// Delete notifies the observer with the real deleted id and entity payload
-const deleted = await repo.delete(created.id);
-expect(deleted.id).toBe(created.id);
-expect(spy).toHaveBeenCalledWith(
-  repo.table,
-  OperationKeys.DELETE,
-  created.id,
-  expect.objectContaining({ id: created.id })
+// After create/update/delete through the repo, the observer is notified
+const created = await repo.create(
+  new AppUser({ name: "Bob", email: "bob@example.com", profile: { age: 40 } })
 );
+const deleted = await repo.delete(created.id);
+// The DELETE notification carries the real deleted id and entity payload
 ```
 
 ### DELETE event payload contract
@@ -524,20 +527,9 @@ When rows are removed through `delete()`/`deleteAll()` (or any TypeORM `remove()
 - **Bulk deletes:** `deleteAll()` removes the loaded entities together and TypeORM emits one remove event per deleted entity, so observers receive one DELETE event per deleted id — each with its own real id and payload, never a single echoed array id.
 - **Junction tables:** TypeORM junction-table `RemoveEvent`s (target not a Decaf model constructor, or no model entity to resolve) are ignored without calling the handler or throwing. `afterInsert()` likewise ignores junction insert events that have no `event.entity`.
 
-## TypeORMEventSubscriber (manual registration)
+## Event subscriber internals
 
-Description: Register the subscriber in a DataSource to forward TypeORM events. Used implicitly by TypeORMDispatch; shown here for completeness. The handler receives `(table, operation, ids, payload)`; for DELETE events `ids` is the real deleted id and `payload` follows the DELETE event payload contract above.
-
-```ts
-import { TypeORMEventSubscriber } from "@decaf-ts/for-typeorm";
-import { DataSource, DataSourceOptions } from "typeorm";
-
-const options: DataSourceOptions = { /* postgres options */ } as any;
-const ds = new DataSource({ ...options, subscribers: [new TypeORMEventSubscriber((table, op, ids, payload) => {
-  console.log("Changed:", table, op, ids, payload);
-})] });
-await ds.initialize();
-```
+`TypeORMEventSubscriber` is an internal `EntitySubscriberInterface` registered by `TypeORMDispatch`. It is **not** exported from `@decaf-ts/for-typeorm`, so share it from source only if you are extending the package. Applications should use `repository.observe(observer)` or `adapter.observe(observer)`; the dispatch attaches the subscriber to the adapter's TypeORM `DataSource` automatically.
 
 ## translateOperators and SQLOperator
 
@@ -570,7 +562,7 @@ Description: Compute eager vs. non-eager relations for a Model class based on re
 ```ts
 import { splitEagerRelations } from "@decaf-ts/for-typeorm";
 
-const { relations, nonEager } = splitEagerRelations(User);
+const { relations, nonEager } = splitEagerRelations(AppUser);
 // relations might include ["posts", "profile", "posts.tags"] depending on your decorators
 ```
 
@@ -593,7 +585,7 @@ Description: Generate SQL statements to create indexes defined via decorators. U
 ```ts
 import { generateIndexes, TypeORMAdapter } from "@decaf-ts/for-typeorm";
 
-const stmts = generateIndexes([User, Post]); // returns TypeORMQuery[] with raw SQL and values
+const stmts = generateIndexes([AppUser, Post]); // returns TypeORMQuery[] with raw SQL and values
 for (const st of stmts) {
   await adapter.raw(st);
 }
@@ -635,7 +627,9 @@ An explicit `@type(...)` still overrides the format-derived type; write it below
 
 ```ts
 import { Model, date, model, type } from "@decaf-ts/decorator-validation";
-import { column, pk, table, uses } from "@decaf-ts/core";
+import { column, pk, table } from "@decaf-ts/core";
+import { uses } from "@decaf-ts/decoration";
+import { TypeORMFlavour } from "@decaf-ts/for-typeorm";
 
 @uses(TypeORMFlavour)
 @table("event")
@@ -728,6 +722,15 @@ Control ordering with `@migration`:
 Keep the TaskEngine on a dedicated `RamAdapter` alias that never overlaps migrating adapters so leases and task logs stay isolated.
 
 `MigrationRule`s are especially useful if a migration should only run once another table exists or if a previous upgrade left the database in a specific state.
+
+## FAQ / Known Issues
+
+- **Do I import TypeORM decorators?** No. Import `@decaf-ts/for-typeorm` (which runs `TypeORMAdapter.decoration()`) and use Decaf decorators (`@model`, `@table`, `@pk`, `@column`, relations, `@date`). The TypeORM decorator overrides in `src/overrides` are internal.
+- **`nativeRepository()` does not exist.** Use `repo.nativeRepo()` for the TypeORM `Repository` and `repo.queryBuilder()` for a `QueryBuilder`.
+- **Which adapters are supported?** The decorator mapping targets TypeORM drivers; sequence helpers and regex conversion assume PostgreSQL. MySQL/SQLite support is limited to what TypeORM supports for CRUD.
+- **Why is `TypeORMEventSubscriber` not importable?** It is an internal subscriber; use `repo.observe(observer)` or `adapter.observe(observer)` and let `TypeORMDispatch` wire the subscriber.
+- **Do relation cascade options accept `Cascade.SET_NULL`?** No. Core's `Cascade` enum only has `CASCADE` and `NONE`; use `{ update: Cascade.CASCADE, delete: Cascade.NONE }`.
+- **Are transactions supported?** Yes — decorate repository methods with `@transactional()` from `@decaf-ts/core`; `TypeORMContextLock` opens a real Postgres transaction on a dedicated `QueryRunner`.
 
 ## Coding Principles
 - group similar functionality in folders (analog to namespaces but without any namespace declaration)

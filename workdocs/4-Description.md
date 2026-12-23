@@ -38,13 +38,9 @@ Architecture and responsibilities
      - translateOperators() maps Decaf.ts Operator/GroupOperator to SQL via TypeORMOperator/TypeORMGroupOperator.
    - TypeORMPaginator<M, R> implements page navigation using TypeORM’s repository.findAndCount with take/skip and maps rows back to models via the adapter’s revert().
 
-4. Decorator overrides
-   - Functions mirroring TypeORM decorators but routed through our overrides/utilities to control metadata aggregation:
-     - Entity, Column, PrimaryColumn, PrimaryGeneratedColumn.
-     - CreateDateColumn, UpdateDateColumn.
-     - JoinColumn.
-     - OneToOne, OneToMany, ManyToOne.
-   - These register metadata through getMetadataArgsStorage() and the helper aggregateOrNewColumn to avoid duplicates and merge options.
+4. Decorator wiring (internal)
+   - `src/overrides` contains internal functions mirroring TypeORM decorators (Entity, Column, PrimaryColumn, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, relation decorators) routed through `aggregateOrNewColumn` to avoid duplicate columns and merge options.
+   - They are registered by `TypeORMAdapter.decoration()` (called when the package module loads) and are intentionally not re-exported from the package root; consumers use Decaf decorators (`@model`, `@table`, `@pk`, `@column`, `@date`, relations) from `@decaf-ts/core` / `@decaf-ts/decorator-validation`.
 
 5. Sequences
    - TypeORMSequence implements the Decaf.ts Sequence abstraction using Adapter.raw to query and increment PostgreSQL sequences, parsing values according to the configured type.
@@ -53,15 +49,14 @@ Architecture and responsibilities
    - generateIndexes(models) inspects Repository.indexes metadata and returns a list of TypeORMQuery statements to create indexes. The Adapter can execute them via raw().
 
 7. Dispatching and events
-   - TypeORMDispatch extends core Dispatch to subscribe a TypeORM DataSource to a TypeORMEventSubscriber, translating TypeORM entity events (insert/update/delete) into OperationKeys notifications for Decaf.ts observers.
-   - TypeORMEventSubscriber listens to afterInsert/afterUpdate/afterRemove, resolves the model/table via Repository.table, and calls adapter.updateObservers.
+   - TypeORMDispatch extends core Dispatch to subscribe a TypeORM DataSource to the internal TypeORMEventSubscriber, translating TypeORM entity events (insert/update/delete) into OperationKeys notifications for Decaf.ts observers.
+   - TypeORMEventSubscriber listens to afterInsert/afterUpdate/afterRemove, resolves the model from event metadata or entities, and calls adapter.updateObservers. It is internal and not exported from the package root; use TypeORMDispatch or repository observers.
 
 8. Constants, types, and utilities
    - constants: reservedAttributes regex, TypeORMFlavour identifier, TypeORMKeys for common DB keys.
    - query/constants: TypeORMQueryLimit and mappings for TypeORMOperator (comparison operators) and TypeORMGroupOperator (logical operators), plus TypeORMConst.
    - types: SQLOperator enum; TypeORMQuery container; TypeORMFlags; TypeORMTableSpec.
-   - raw/postgres: FieldDef, QueryResultBase, QueryResult, QueryArrayResult for typing raw Postgres results.
-   - utils: convertJsRegexToPostgres() to transform JS RegExp into PostgreSQL POSIX pattern strings.
+      - utils: convertJsRegexToPostgres() to transform JS RegExp into PostgreSQL POSIX pattern strings.
 
 Typical usage flow
 
@@ -75,7 +70,7 @@ Typical usage flow
    - always use decaf-ts decorators instead of TypeORM decorators. Decaf's will be wired to TypeORM's metadata storage.
 4. Use repositories
    - Use Repository.forModel to get a decaf repository for your model.
-   - Get a TypeORMRepository native features use repository.nativeRepository().
+   - Get a TypeORMRepository native features use repository.nativeRepo().
 5. Build queries
    - Using the decaf query api, all queries are guaranteed to use prepared statements via repository.select()
    - Use repository.queryBuilder() to use native typeorm query builder for edge cases or advanced queries.
@@ -95,10 +90,9 @@ Database and compatibility notes
 
 Exports overview (primary)
 
-- Classes: TypeORMAdapter, TypeORMRepository, TypeORMDispatch, TypeORMEventSubscriber, TypeORMStatement, TypeORMPaginator, TypeORMSequence, IndexError.
-- Decorators and helpers: Entity, Column, PrimaryColumn, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, JoinColumn, OneToOne, OneToMany, ManyToOne, aggregateOrNewColumn.
+- Classes: TypeORMAdapter, TypeORMRepository, TypeORMDispatch, TypeORMStatement, TypeORMPaginator, TypeORMSequence, TypeORMContextLock, IndexError.
+- Adapter options/types: TypeORMAdapterOptions, TypeORMContextSessionBinding, TypeORMSessionSettings, TypeORMContext, TypeORMFlags, TypeORMDriver, SQLOperator, TypeORMQuery, TypeORMTableSpec (from `./types`).
 - Query utilities: TypeORMQueryLimit, TypeORMOperator, TypeORMGroupOperator, TypeORMConst, translateOperators.
-- Types: SQLOperator, TypeORMQuery, TypeORMFlags, TypeORMTableSpec.
 - Constants: reservedAttributes, TypeORMKeys, TypeORMFlavour.
-- Utils: convertJsRegexToPostgres.
-- Raw typing: FieldDef, QueryResultBase, QueryResult, QueryArrayResult.
+- Utilities: convertJsRegexToPostgres, splitEagerRelations, generateIndexes.
+- Decorator overrides in `src/overrides` (Entity, Column, PrimaryColumn, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, relation overrides, `aggregateOrNewColumn`) are internal and NOT exported from the package root. `TypeORMEventSubscriber` is also internal.
