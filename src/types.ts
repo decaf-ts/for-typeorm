@@ -82,6 +82,7 @@ export type TypeORMFlags<LOG extends Logger = Logger> = AdapterFlags<LOG> & {
    * @description User authentication information for Postgres database connections
    */
   user: string;
+  bulkChunkSize?: number;
 };
 
 /**

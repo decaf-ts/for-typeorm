@@ -7,6 +7,7 @@ import {
   CascadeMetadata,
   ConnectionError,
   Context,
+  ContextLock,
   ContextOf,
   ContextualArgs,
   ExtendedRelationsMetadata,
@@ -47,6 +48,7 @@ import {
   PrimaryKeyType,
   readonly,
   UpdateValidationKeys,
+  ValidationError,
 } from "@decaf-ts/db-decorators";
 import { final, Logging } from "@decaf-ts/logging";
 import {
@@ -98,6 +100,7 @@ import {
   ColumnOptions,
   ColumnType,
   DataSource,
+  EntityMetadata,
   FindOneOptions,
   getMetadataArgsStorage,
   In,
@@ -837,24 +840,280 @@ export class TypeORMAdapter extends Adapter<
     }
   }
 
+  // Bulk operations batch their writes inside one adapter transaction when the
+  // context has no active transaction lock (Option A), or join the caller's
+  // @transactional lock when one is already present. Rollback is all-or-nothing
+  // for the statements they issue.
+  private async runInBulkTransaction<R>(
+    ctx: TypeORMContext,
+    operation: () => Promise<R>
+  ): Promise<R> {
+    const existing = ctx.getOrUndefined("transactionLock") as
+      | ContextLock
+      | undefined;
+    if (existing) return operation();
+    const lock: ContextLock = this.transactionLock();
+    await lock.begin(ctx);
+    lock.depth = 1;
+    ctx.cache.put("transactionLock", lock);
+    try {
+      const result = await operation();
+      lock.depth = 0;
+      await lock.commit(ctx);
+      return result;
+    } catch (e: unknown) {
+      lock.depth = 0;
+      try {
+        await lock.rollback(e as Error, ctx);
+      } catch (rollbackError: unknown) {
+        this.log
+          .for(this.updateAll)
+          .error(
+            "Failed to rollback bulk transaction",
+            rollbackError as Error
+          );
+      }
+      throw e;
+    } finally {
+      ctx.cache.remove("transactionLock");
+    }
+  }
+
+  private bulkChunkSize(ctx: TypeORMContext): number {
+    const configured = ctx.getOrUndefined("bulkChunkSize");
+    return typeof configured === "number" &&
+      Number.isFinite(configured) &&
+      configured > 0
+      ? Math.floor(configured)
+      : 500;
+  }
+
+  private chunkItems<T>(items: T[], size: number): T[][] {
+    if (!items.length) return [];
+    const chunks: T[][] = [];
+    for (let i = 0; i < items.length; i += size)
+      chunks.push(items.slice(i, i + size));
+    return chunks;
+  }
+
+  private pkKey(value: any): string {
+    return String(value);
+  }
+
+  private resolvePkValue<M extends Model>(
+    clazz: Constructor<M>,
+    record: Record<string, any> | undefined,
+    fallback?: any
+  ): any {
+    const pk = Model.pk(clazz) as string;
+    if (record && typeof record === "object") {
+      const direct = (record as Record<string, any>)[pk];
+      if (typeof direct !== "undefined" && direct !== null) return direct;
+      let columnName: string | undefined;
+      try {
+        columnName = Model.columnName(clazz, pk as any);
+      } catch {
+        columnName = undefined;
+      }
+      if (columnName && columnName !== pk) {
+        const mapped = (record as Record<string, any>)[columnName];
+        if (typeof mapped !== "undefined" && mapped !== null) return mapped;
+      }
+    }
+    return fallback;
+  }
+
+  private toEntityRecord(
+    metadata: EntityMetadata,
+    record: Record<string, any>
+  ): Record<string, any> {
+    const out: Record<string, any> = {};
+    for (const [key, value] of Object.entries(record ?? {})) {
+      if (key === PersistenceKeys.METADATA || typeof value === "undefined")
+        continue;
+      const column =
+        metadata.columns.find(
+          (c) => c.propertyName === key && !c.isVirtual
+        ) ??
+        metadata.columns.find(
+          (c) => c.databaseName === key && !c.isVirtual
+        );
+      if (!column) continue;
+      out[column.propertyName] = value;
+    }
+    return out;
+  }
+
+  private buildUpsertRow(
+    metadata: EntityMetadata,
+    pkValue: any,
+    mapped: Record<string, any>,
+    existing: Record<string, any> | undefined
+  ): Record<string, any> {
+    const row: Record<string, any> = {};
+    for (const column of metadata.columns) {
+      if (column.isVirtual) continue;
+      const prop = column.propertyName;
+      if (!prop) continue;
+      const generated =
+        (column as any).isGenerated || (column as any).generatedType;
+      if (!column.isPrimary && generated) continue;
+      if (!column.isPrimary && (column as any).isInsert === false) continue;
+      let value: any;
+      if (column.isPrimary) {
+        value =
+          mapped[prop] ?? (existing ? existing[prop] : undefined) ?? pkValue;
+      } else if (Object.prototype.hasOwnProperty.call(mapped, prop)) {
+        value = mapped[prop];
+      } else if (existing) {
+        value = existing[prop];
+        if (
+          typeof value === "undefined" &&
+          typeof (column as any).getEntityValue === "function"
+        ) {
+          try {
+            value = (column as any).getEntityValue(existing);
+          } catch {
+            value = undefined;
+          }
+        }
+      }
+      if (typeof value !== "undefined") row[prop] = value;
+    }
+    return row;
+  }
+
+  private requiresSerialUpdate(
+    metadata: EntityMetadata,
+    pkValues: any[]
+  ): boolean {
+    if (metadata.primaryColumns.length !== 1) return true;
+    // Generated/increment primary keys are omitted from the INSERT branch by
+    // TypeORM's InsertQueryBuilder on some drivers (notably Postgres), so the
+    // upsert conflict target never matches and a duplicate row is inserted.
+    if (
+      metadata.primaryColumns.some(
+        (column) => column.isGenerated || column.generationStrategy === "increment"
+      )
+    )
+      return true;
+    // Relation-bearing models keep the entity-aware save path so cascades,
+    // join columns and relation normalization are unchanged.
+    if (metadata.relations.length > 0) return true;
+    const seen = new Set<string>();
+    for (const pk of pkValues) {
+      const key = this.pkKey(pk);
+      if (seen.has(key)) return true;
+      seen.add(key);
+    }
+    const driver = metadata.dataSource.driver;
+    const supported = driver.supportedUpsertTypes ?? [];
+    if (
+      !supported.includes("on-conflict-do-update") &&
+      !supported.includes("on-duplicate-key-update")
+    )
+      return true;
+    const driverType = metadata.dataSource.options.type;
+    const mysqlFamily =
+      driverType === "mysql" ||
+      driverType === "mariadb" ||
+      driverType === "aurora-mysql";
+    if (mysqlFamily) {
+      // MySQL's ON DUPLICATE KEY UPDATE also fires on secondary unique keys;
+      // fall back to per-row updates so a unique conflict stays an error.
+      const hasSecondaryUnique =
+        metadata.uniques.some((unique) =>
+          unique.columns.some((column) => !column.isPrimary)
+        ) ||
+        metadata.indices.some(
+          (index) =>
+            index.isUnique &&
+            index.columns.some((column) => !column.isPrimary)
+        );
+      if (hasSecondaryUnique) return true;
+    }
+    return false;
+  }
+
+  private async readOrdered<M extends Model>(
+    clazz: Constructor<M>,
+    keys: any[],
+    ctx: TypeORMContext,
+    chunkSize: number
+  ): Promise<Record<string, any>[]> {
+    const pk = Model.pk(clazz) as string;
+    const tableLabel = Model.tableName(clazz);
+    const records: Record<string, any>[] = [];
+    for (const chunk of this.chunkItems(keys, chunkSize)) {
+      const chunkRecords = await this.readAll(clazz, chunk, ctx);
+      records.push(...chunkRecords);
+    }
+    const byKey = new Map<string, Record<string, any>>();
+    for (const record of records) {
+      const key = record?.[pk];
+      if (typeof key !== "undefined" && key !== null)
+        byKey.set(this.pkKey(key), record);
+    }
+    return keys.map((key) => {
+      const record = byKey.get(this.pkKey(key));
+      if (!record)
+        throw new NotFoundError(
+          `Record ${key} not found in table ${tableLabel}`
+        );
+      return record;
+    });
+  }
+
   override async createAll<M extends Model>(
     m: Constructor<M>,
     id: PrimaryKeyType[],
     model: Record<string, any>[],
     ...args: ContextualArgs<TypeORMContext>
   ): Promise<Record<string, any>[]> {
+    if (!id || !model)
+      throw new ValidationError("Ids and models cannot be null or undefined");
+    if (id.length !== model.length)
+      throw new ValidationError("Ids and models must have the same length");
+    if (!model.length) return [];
     const { ctx, log } = this.logCtx(args, this.createAll);
     const tableLabel = Model.tableName(m);
     log.debug(`Creating ${id.length} entries ${tableLabel} table`);
 
     try {
-      const repo = this.getRepository(m, ctx);
-      const result: InsertResult = await repo.insert(model);
-      return this.readAll(
-        m,
-        result.identifiers.map((id) => id.id),
-        ctx
-      );
+      return await this.runInBulkTransaction(ctx, async () => {
+        const repo = this.getRepository(m, ctx);
+        const metadata = repo.metadata;
+        const pkProp = Model.pk(m) as string;
+        const pkDbName = metadata.primaryColumns[0]?.databaseName ?? pkProp;
+        const chunkSize = this.bulkChunkSize(ctx);
+        const requestedIds: any[] = [];
+        let offset = 0;
+        for (const chunk of this.chunkItems(model, chunkSize)) {
+          const result: InsertResult = await repo.insert(chunk as any);
+          const identifiers = result?.identifiers ?? [];
+          for (let i = 0; i < chunk.length; i++) {
+            const record = chunk[i] as Record<string, any>;
+            const provided = this.resolvePkValue(m, record, id[offset + i]);
+            const identifier = identifiers[i] as
+              | Record<string, any>
+              | undefined;
+            const generated =
+              identifier && typeof identifier === "object"
+                ? identifier[pkProp] ??
+                  identifier[pkDbName] ??
+                  Object.values(identifier)[0]
+                : identifier;
+            const pkValue = provided ?? generated;
+            if (typeof pkValue === "undefined" || pkValue === null)
+              throw new InternalError(
+                `Unable to resolve primary key for record in position ${offset + i} in table ${tableLabel}`
+              );
+            requestedIds.push(pkValue);
+          }
+          offset += chunk.length;
+        }
+        return this.readOrdered(m, requestedIds, ctx, chunkSize);
+      });
     } catch (e: unknown) {
       throw this.parseError(e as Error);
     }
@@ -886,15 +1145,167 @@ export class TypeORMAdapter extends Adapter<
     model: Record<string, any>[],
     ...args: ContextualArgs<TypeORMContext>
   ): Promise<Record<string, any>[]> {
-    const { log, ctxArgs } = this.logCtx(args, this.updateAll);
+    if (!model || !model.length) {
+      if (ids && ids.length)
+        throw new InternalError("Ids and models must have the same length");
+      return [];
+    }
+    if (!ids || ids.length !== model.length)
+      throw new InternalError("Ids and models must have the same length");
+    const { log, ctx, ctxArgs } = this.logCtx(args, this.updateAll);
     const tableLabel = Model.tableName(clazz);
     log.debug(`Updating ${ids.length} entries ${tableLabel} table`);
-    const result = [];
-    const pk = Model.pk(clazz) as string;
-    for (const m of model) {
-      result.push(await this.update(clazz, m[pk], m, ...ctxArgs));
+    const pkProp = Model.pk(clazz) as string;
+    const pkValues = model.map((record, i) =>
+      this.resolvePkValue(clazz, record, ids[i])
+    );
+    if (pkValues.some((value) => typeof value === "undefined" || value === null))
+      throw new InternalError("missing id on update operation");
+    try {
+      return await this.runInBulkTransaction(ctx, async () => {
+        const repo = this.getRepository(clazz, ctx);
+        const metadata = repo.metadata;
+        const chunkSize = this.bulkChunkSize(ctx);
+        const serial = async () => {
+          const result: Record<string, any>[] = [];
+          for (let i = 0; i < model.length; i++)
+            result.push(
+              await this.update(clazz, pkValues[i], model[i], ...ctxArgs)
+            );
+          return result;
+        };
+        if (this.requiresSerialUpdate(metadata, pkValues)) return serial();
+        // Load the stored rows inside the transaction: they both prove each
+        // target exists (updateAll never inserts missing records) and carry
+        // untouched columns into the upsert insert branch.
+        const existingRows: Record<string, any>[] = [];
+        for (const chunk of this.chunkItems(pkValues, chunkSize)) {
+          const rows = await repo.findBy({
+            [pkProp]: In(chunk),
+          } as any);
+          existingRows.push(...(rows as any[]));
+        }
+        const existingByKey = new Map<string, Record<string, any>>();
+        for (const row of existingRows) {
+          const pk = this.resolvePkValue(clazz, row, undefined);
+          if (typeof pk !== "undefined" && pk !== null)
+            existingByKey.set(this.pkKey(pk), row);
+        }
+        for (const pk of pkValues) {
+          if (!existingByKey.has(this.pkKey(pk)))
+            throw new NotFoundError(
+              `Record ${pk} not found in table ${tableLabel}`
+            );
+        }
+        const versionColumn = metadata.versionColumn;
+        const updateDateColumn = metadata.updateDateColumn;
+        const batchTimestamp = new Date();
+        const rows = model.map((record, i) => {
+          const mapped = this.toEntityRecord(metadata, record);
+          const existing = existingByKey.get(this.pkKey(pkValues[i]));
+          const row = this.buildUpsertRow(
+            metadata,
+            pkValues[i],
+            mapped,
+            existing
+          );
+          // TypeORM applies UpdateDateColumn and VersionColumn updates inside
+          // UpdateQueryBuilder when the entity is saved. The batched upsert
+          // must reproduce that behaviour because it bypasses the save path.
+          if (updateDateColumn?.propertyName) {
+            const prop = updateDateColumn.propertyName;
+            const mappedValue = mapped[prop];
+            const existingValue = existing?.[prop];
+            const changed =
+              typeof mappedValue !== "undefined" &&
+              (typeof existingValue === "undefined" ||
+                (mappedValue instanceof Date && existingValue instanceof Date
+                  ? mappedValue.getTime() !== existingValue.getTime()
+                  : mappedValue !== existingValue));
+            if (!changed) row[prop] = batchTimestamp;
+          }
+          if (versionColumn?.propertyName) {
+            const prop = versionColumn.propertyName;
+            const mappedValue = mapped[prop];
+            const existingValue = existing?.[prop];
+            const changed =
+              typeof mappedValue !== "undefined" &&
+              typeof existingValue !== "undefined" &&
+              mappedValue !== existingValue;
+            if (!changed) {
+              const current =
+                typeof existingValue === "number"
+                  ? existingValue
+                  : typeof mappedValue === "number"
+                    ? mappedValue - 1
+                    : 0;
+              row[prop] = current + 1;
+            }
+          }
+          return row;
+        });
+        const hasRequiredMissing = metadata.columns.some((column) => {
+          if (column.isPrimary || column.isVirtual || column.isInsert === false)
+            return false;
+          if ((column as any).isGenerated || (column as any).generatedType)
+            return false;
+          if (
+            column.isNullable ||
+            column.default !== undefined ||
+            column.isCreateDate ||
+            column.isUpdateDate
+          )
+            return false;
+          return rows.some(
+            (row) => typeof row[column.propertyName] === "undefined"
+          );
+        });
+        if (hasRequiredMissing) return serial();
+        const rowKeys = new Set<string>();
+        rows.forEach((row) =>
+          Object.keys(row).forEach((key) => rowKeys.add(key))
+        );
+        const overwriteColumns = metadata.columns
+          .filter(
+            (column) =>
+              !column.isPrimary &&
+              !column.isVirtual &&
+              column.isUpdate !== false &&
+              !(column as any).isGenerated &&
+              !column.generatedType &&
+              rowKeys.has(column.propertyName)
+          )
+          .map((column) => column.databaseName);
+        if (!overwriteColumns.length) return serial();
+        const conflictColumns = metadata.primaryColumns.map(
+          (column) => column.databaseName
+        );
+        for (const chunk of this.chunkItems(rows, chunkSize)) {
+          const qb = repo.manager
+            .createQueryBuilder()
+            .insert()
+            .into(clazz as any)
+            .values(chunk as any);
+          qb.orUpdate(overwriteColumns, conflictColumns);
+          qb.callListeners(false);
+          qb.updateEntity(false);
+          await qb.execute();
+        }
+        if (this.observerHandler && this.observerHandler.count()) {
+          for (let i = 0; i < model.length; i++)
+            await this.updateObservers(
+              clazz,
+              OperationKeys.UPDATE,
+              pkValues[i],
+              model[i],
+              ...ctxArgs
+            );
+        }
+        return this.readOrdered(clazz, pkValues, ctx, chunkSize);
+      });
+    } catch (e: unknown) {
+      throw this.parseError(e as Error);
     }
-    return result;
   }
 
   /**
@@ -924,16 +1335,18 @@ export class TypeORMAdapter extends Adapter<
     const tableLabel = Model.tableName(m);
     log.debug(`Deleting ${ids.length} entries from ${tableLabel} table`);
     try {
-      const repo = this.getRepository(m, ctx);
-      const models = await this.readAll(m, ids, ...ctxArgs);
-      // TypeORM's remove() clears the primary key on the instances it removes,
-      // so remove shallow copies and return the untouched models. Nested
-      // relation objects are still shared by reference.
-      const copies = models.map((model) =>
-        Object.assign(Object.create(Object.getPrototypeOf(model)), model)
-      );
-      await repo.remove(copies as any);
-      return models;
+      return await this.runInBulkTransaction(ctx, async () => {
+        const repo = this.getRepository(m, ctx);
+        const models = await this.readAll(m, ids, ...ctxArgs);
+        // TypeORM's remove() clears the primary key on the instances it removes,
+        // so remove shallow copies and return the untouched models. Nested
+        // relation objects are still shared by reference.
+        const copies = models.map((model) =>
+          Object.assign(Object.create(Object.getPrototypeOf(model)), model)
+        );
+        await repo.remove(copies as any);
+        return models;
+      });
     } catch (e: unknown) {
       throw this.parseError(e as Error);
     }
@@ -1023,36 +1436,58 @@ export class TypeORMAdapter extends Adapter<
     reason?: string
   ): E {
     if (err instanceof BaseError) return err as any;
-    const code: string = typeof err === "string" ? err : err.message;
-
-    if (code.match(/duplicate key|already exists/g))
-      return new ConflictError(code) as E;
-    if (code.match(/does not exist|not found|Could not find/g))
-      return new NotFoundError(code) as E;
-
-    // PostgreSQL error codes: https://www.postgresql.org/docs/current/errcodes-appendix.html
-    switch (code.toString()) {
-      // Integrity constraint violations
-      case "23505": // unique_violation
-      case "23503": // foreign_key_violation
-      case "42P07": // duplicate_table
-        return new ConflictError(reason as string) as E;
-
-      // Object not found errors
-      case "42P01": // undefined_table
-      case "42703": // undefined_column
-        return new NotFoundError(reason as string) as E;
-
-      // Invalid object definition
-      case "42P16": // invalid_table_definition
-        return new IndexError(err) as E;
-
-      // Connection errors
-      default:
-        if (code.toString().match(/ECONNREFUSED/g))
-          return new ConnectionError(err) as E;
-        return new InternalError(err) as E;
+    const chain: any[] = [];
+    let current: any = typeof err === "string" ? undefined : err;
+    const seen = new Set<unknown>();
+    while (current && typeof current === "object" && !seen.has(current)) {
+      seen.add(current);
+      chain.push(current);
+      current = current.driverError ?? current.cause;
     }
+    const rawMessage =
+      typeof err === "string" ? err : (err as Error)?.message ?? `${err}`;
+    const combined = [
+      rawMessage,
+      ...chain.map((node) => node?.message),
+    ]
+      .filter((value): value is string => typeof value === "string")
+      .join(" | ");
+    const driverCodes = new Set(
+      [rawMessage, ...chain.flatMap((node) => [node?.code, node?.errno, node?.message])]
+        .filter((value) => value !== undefined && value !== null)
+        .map((value) => String(value))
+    );
+    const hasCode = (...codes: string[]) =>
+      codes.some((value) => driverCodes.has(value));
+
+    if (
+      /duplicate key|duplicate entry|already exists|unique constraint/i.test(
+        combined
+      ) ||
+      hasCode("23505", "ER_DUP_ENTRY", "1062", "19")
+    )
+      return new ConflictError(combined) as E;
+    if (
+      /does not exist|not found|Could not find|no such table|Unknown column/i.test(
+        combined
+      ) ||
+      hasCode(
+        "42P01",
+        "42703",
+        "ER_NO_SUCH_TABLE",
+        "ER_BAD_FIELD_ERROR",
+        "1146",
+        "1054"
+      )
+    )
+      return new NotFoundError(combined) as E;
+    if (hasCode("23503", "ER_NO_REFERENCED_ROW_2", "ER_ROW_IS_REFERENCED_2", "1451", "1452"))
+      return new ConflictError(reason ?? combined) as E;
+    if (hasCode("42P07"))
+      return new ConflictError(reason ?? combined) as E;
+    if (hasCode("42P16")) return new IndexError(err) as E;
+    if (/ECONNREFUSED/i.test(combined)) return new ConnectionError(err) as E;
+    return new InternalError(err) as E;
   }
 
   static async connect(config: DataSourceOptions): Promise<DataSource> {
@@ -1191,7 +1626,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
   }
 
   // Historical hand-rolled DDL helpers: intentionally left in place but DEAD.
-  // They were only reachable from the commented-out `createTable` path; schema
+  // They were only reachable from the removed `createTable` path; schema
   // is generated by TypeORM from the decorator-registered `ColumnMetadataArgs`
   // (via `synchronize`/migrations) and per-driver type resolution happens in
   // TypeORM's own `normalizeType` (e.g. `Date` => `timestamp without time
@@ -1434,217 +1869,6 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
         throw new InternalError(`Unsupported operation: ${key}`);
     }
   }
-  //
-  //   static async createTable<M extends Model>(
-  //     client: DataSource,
-  //     model: Constructor<M>
-  //   ): Promise<Record<string, TypeORMTableSpec>> {
-  //     const result: Record<string, TypeORMTableSpec> = {};
-  //     // const m = new model({});
-  //     const tableName = Repository.table(model);
-  //     const id = Model.pk(model, true)
-  //
-  //     let isPk: boolean, column: string;
-  //
-  //     const properties = Metadata.properties(model) || []
-  //     for (const prop of properties) {
-  //       // if (
-  //       //   typeof (this as any)[prop] === "function" ||
-  //       //   prop.toString().startsWith("_") ||
-  //       //   prop === "constructor"
-  //       // ) {
-  //       //   continue;
-  //       // }
-  //
-  //       isPk = prop === id;
-  //       column = Repository.column(model, prop.toString());
-  //
-  //       const allDecs = Metadata.validationFor(model,  prop)
-  //
-  //       const decoratorData = allDecs.decorators.reduce(
-  //         (accum: Record<string, any>, el) => {
-  //           const { key, props } = el;
-  //           if (key === ModelKeys.TYPE && !accum[ValidationKeys.TYPE]) {
-  //             accum[ValidationKeys.TYPE] = {
-  //               customTypes: [props.name as string],
-  //               message: DEFAULT_ERROR_MESSAGES.TYPE,
-  //               description: "defines the accepted types for the attribute",
-  //             };
-  //           } else if (key !== ValidationKeys.TYPE) {
-  //             // do nothing. we can only support basis ctypes at this time
-  //             accum[key] = props;
-  //           }
-  //           return accum;
-  //         },
-  //         {}
-  //       );
-  //
-  //       const dbDecs = Reflection.getPropertyDecorators(
-  //         Repository.key("relations"),
-  //         m,
-  //         prop.toString(),
-  //         true,
-  //         true
-  //       );
-  //
-  //       const query: string[] = [];
-  //       const constraints: string[] = [];
-  //       const foreignKeys: string[] = [];
-  //       let typeData: TypeMetadata | undefined = undefined;
-  //       let childClass: Constructor<Model> | undefined = undefined;
-  //       let childPk: any;
-  //
-  //       if (Object.keys(decoratorData).length) {
-  //         typeData = decoratorData[ValidationKeys.TYPE] as TypeMetadata;
-  //
-  //         if (!typeData) {
-  //           throw new Error(`Missing type information`);
-  //         }
-  //
-  //         let parsedType:
-  //           | string
-  //           | { model: Constructor<Model> | string; pkType?: string } =
-  //           this.parseTypeToPostgres(
-  //             typeof (typeData.customTypes as any[])[0] === "function"
-  //               ? (typeData.customTypes as any)[0]()
-  //               : (typeData.customTypes as any)[0],
-  //             isPk
-  //           );
-  //         if (typeof parsedType === "string") {
-  //           parsedType = { model: parsedType };
-  //         }
-  //         let typeStr:
-  //           | string
-  //           | { model: Constructor<Model> | string; pkType?: string } =
-  //           parsedType.model as
-  //             | string
-  //             | { model: Constructor<Model> | string; pkType?: string };
-  //
-  //         if (typeof typeStr !== "string") {
-  //           if (Array.isArray(typeStr)) {
-  //             console.log(typeStr);
-  //           }
-  //
-  //           // continue;
-  //           // const res: Record<string, PostgresTableSpec> = await this.createTable(pool, typeStr);
-  //           try {
-  //             childClass = parsedType.model as Constructor<Model>;
-  //             const m = new childClass();
-  //             childPk = findPrimaryKey(m);
-  //             typeStr = this.parseTypeToPostgres(
-  //               parsedType.pkType as string,
-  //               false,
-  //               true
-  //             );
-  //             await this.createTable(client, childClass);
-  //           } catch (e: unknown) {
-  //             if (!(e instanceof ConflictError)) throw e;
-  //           }
-  //         }
-  //
-  //         let tp = Array.isArray(typeData.customTypes)
-  //           ? typeData.customTypes[0]
-  //           : typeData.customTypes;
-  //         tp = typeof tp === "function" && !tp.name ? tp() : tp;
-  //         const validationStr = this.parseValidationToPostgres(
-  //           column,
-  //           tp as any,
-  //           isPk,
-  //           ValidationKeys.MAX_LENGTH,
-  //           (decoratorData[
-  //             ValidationKeys.MAX_LENGTH
-  //           ] as MaxLengthValidatorOptions) || {
-  //             [ValidationKeys.MAX_LENGTH]: 255,
-  //           }
-  //         );
-  //
-  //         const q = `${column} ${typeStr}${validationStr}`;
-  //
-  //         if (isPk) {
-  //           query.unshift(q);
-  //         } else {
-  //           query.push(q);
-  //         }
-  //
-  //         for (const [key, props] of Object.entries(decoratorData).filter(
-  //           ([k]) =>
-  //             ![ValidationKeys.TYPE, ValidationKeys.MAX_LENGTH].includes(k as any)
-  //         )) {
-  //           const validation = this.parseValidationToPostgres(
-  //             column,
-  //             tp as any,
-  //             isPk,
-  //             key,
-  //             props
-  //           );
-  //           if (validation.startsWith("CONSTRAINT")) {
-  //             constraints.push(validation);
-  //           } else {
-  //             if (validation) {
-  //               query.push(validation);
-  //             }
-  //           }
-  //         }
-  //       }
-  //
-  //       // TODO ignore for now. this leaves foreign keys out
-  //       // eslint-disable-next-line no-constant-binary-expression
-  //       if (false || (dbDecs && dbDecs.decorators.length)) {
-  //         if (!typeData) throw new Error(`Missing type information`);
-  //         for (const decorator of dbDecs.decorators) {
-  //           const { key, props } = decorator;
-  //           const validation = this.parseRelationsToPostgres(
-  //             column,
-  //             childClass as Constructor<Model>,
-  //             childPk.id,
-  //             key as PersistenceKeys,
-  //             props as unknown as RelationsMetadata
-  //           );
-  //           if (validation.startsWith("FOREIGN")) {
-  //             foreignKeys.push(validation);
-  //           } else {
-  //             throw new InternalError(`Unsupported relation: ${key}`);
-  //           }
-  //         }
-  //       }
-  //
-  //       result[prop.toString()] = {
-  //         query: query.join(" "),
-  //         values: [],
-  //         primaryKey: isPk,
-  //         constraints: constraints,
-  //         foreignKeys: foreignKeys,
-  //       };
-  //     }
-  //
-  //     const values = Object.values(result);
-  //     const query = values.map((r) => r.query).join(",\n");
-  //     const constraints = values
-  //       .filter((c) => !!c.constraints.length)
-  //       .map((r) => r.constraints)
-  //       .join(",\n");
-  //     const foreignKeys = values
-  //       .filter((c) => !!c.foreignKeys.length)
-  //       .map((r) => r.foreignKeys)
-  //       .join(",\n");
-  //     const vals = [query, constraints];
-  //     if (foreignKeys) {
-  //       vals.push(foreignKeys);
-  //     }
-  //     const queryString = `CREATE TABLE ${tableName} (${vals.filter((v) => !!v).join(",\n")})`;
-  //     try {
-  //       await client.query(queryString);
-  //       await client.query(
-  //         `CREATE TRIGGER notify_changes_${tableName}
-  // AFTER INSERT OR UPDATE OR DELETE ON ${tableName}
-  //     FOR EACH ROW
-  //     EXECUTE FUNCTION notify_table_changes();`
-  //       );
-  //     } catch (e: unknown) {
-  //       throw this.parseError(e as Error);
-  //     }
-  //     return result;
-  //   }
 
   static async getCurrentUser(client: DataSource): Promise<string> {
     const queryString = `SELECT CURRENT_USER;`;
