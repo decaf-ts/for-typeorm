@@ -30,6 +30,11 @@ import {
   Repository,
   Sequence,
   type SequenceOptions,
+  columnName as modelColumnName,
+  metadataRelations,
+  relations as modelRelations,
+  sequenceName as modelSequenceName,
+  tableName as modelTableName,
 } from "@decaf-ts/core";
 import { reservedAttributes, TypeORMFlavour } from "./constants";
 import {
@@ -561,7 +566,7 @@ export class TypeORMAdapter extends Adapter<
     m: Constructor<M>,
     model: Record<string, any>
   ): Record<string, any> {
-    const relations = Model.relations(m);
+    const relations = modelRelations(m);
     if (!Array.isArray(relations) || !relations.length) return model;
 
     let record: Record<string, any> = model;
@@ -570,7 +575,7 @@ export class TypeORMAdapter extends Adapter<
       if (!Array.isArray(value) || !value.length) continue;
       if (!value.some((el) => el !== null && typeof el !== "object")) continue;
 
-      const meta = Model.relations(
+      const meta = modelRelations(
         m,
         key as keyof M
       ) as ExtendedRelationsMetadata;
@@ -716,7 +721,7 @@ export class TypeORMAdapter extends Adapter<
       });
       if (existing) {
         throw new ConflictError(
-          `Record already exists in table ${Model.tableName(m)} with id: ${id}`
+          `Record already exists in table ${modelTableName(m)} with id: ${id}`
         );
       }
     }
@@ -911,7 +916,7 @@ export class TypeORMAdapter extends Adapter<
       if (typeof direct !== "undefined" && direct !== null) return direct;
       let columnName: string | undefined;
       try {
-        columnName = Model.columnName(clazz, pk as any);
+        columnName = modelColumnName(clazz, pk as any);
       } catch {
         columnName = undefined;
       }
@@ -1042,7 +1047,7 @@ export class TypeORMAdapter extends Adapter<
     chunkSize: number
   ): Promise<Record<string, any>[]> {
     const pk = Model.pk(clazz) as string;
-    const tableLabel = Model.tableName(clazz);
+    const tableLabel = modelTableName(clazz);
     const records: Record<string, any>[] = [];
     for (const chunk of this.chunkItems(keys, chunkSize)) {
       const chunkRecords = await this.readAll(clazz, chunk, ctx);
@@ -1076,7 +1081,7 @@ export class TypeORMAdapter extends Adapter<
       throw new ValidationError("Ids and models must have the same length");
     if (!model.length) return [];
     const { ctx, log } = this.logCtx(args, this.createAll);
-    const tableLabel = Model.tableName(m);
+    const tableLabel = modelTableName(m);
     log.debug(`Creating ${id.length} entries ${tableLabel} table`);
 
     try {
@@ -1127,7 +1132,7 @@ export class TypeORMAdapter extends Adapter<
   ): Promise<Record<string, any>[]> {
     if (!id.length) return [];
     const { ctx, log } = this.logCtx(args, this.readAll);
-    const tableLabel = Model.tableName(m);
+    const tableLabel = modelTableName(m);
     log.debug(`Reading ${id.length} entries ${tableLabel} table`);
 
     try {
@@ -1153,7 +1158,7 @@ export class TypeORMAdapter extends Adapter<
     if (!ids || ids.length !== model.length)
       throw new InternalError("Ids and models must have the same length");
     const { log, ctx, ctxArgs } = this.logCtx(args, this.updateAll);
-    const tableLabel = Model.tableName(clazz);
+    const tableLabel = modelTableName(clazz);
     log.debug(`Updating ${ids.length} entries ${tableLabel} table`);
     const pkProp = Model.pk(clazz) as string;
     const pkValues = model.map((record, i) =>
@@ -1332,7 +1337,7 @@ export class TypeORMAdapter extends Adapter<
   ): Promise<Record<string, any>[]> {
     if (!ids.length) return [];
     const { ctx, ctxArgs, log } = this.logCtx(args, this.deleteAll);
-    const tableLabel = Model.tableName(m);
+    const tableLabel = modelTableName(m);
     log.debug(`Deleting ${ids.length} entries from ${tableLabel} table`);
     try {
       return await this.runInBulkTransaction(ctx, async () => {
@@ -1851,7 +1856,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
     options: RelationsMetadata,
     driver: TypeORMDriver
   ) {
-    const tableName = Model.tableName(clazz);
+    const tableName = modelTableName(clazz);
     const { cascade } = options;
     const cascadeStr = `${cascade.update ? " ON UPDATE CASCADE" : ""}${cascade.delete ? " ON DELETE CASCADE" : ""}`;
     switch (`relations${key}`) {
@@ -1903,7 +1908,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
               name ||
               (() => {
                 try {
-                  return Model.tableName(ctor as Constructor<Model>);
+                  return modelTableName(ctor as Constructor<Model>);
                 } catch {
                   return ctor?.name;
                 }
@@ -1924,7 +1929,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
           const tableName =
             (() => {
               try {
-                return Model.tableName(ctor as Constructor<Model>);
+                return modelTableName(ctor as Constructor<Model>);
               } catch {
                 return ctor?.name;
               }
@@ -1982,7 +1987,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
 
         if (options.generated) {
           const name =
-            options.name || Model.sequenceName(original.constructor, "pk");
+            options.name || modelSequenceName(original.constructor, "pk");
           const conf = {
             name: name,
           };
@@ -2372,15 +2377,15 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
                 (model: any) => {
                   if (typeof clazz === "function" && !(clazz as any).name)
                     clazz = (clazz as any)();
-                  const relations = Metadata.relations(
+                  const relations = metadataRelations(
                     clazz as Constructor<any>
-                  );
+                  ) as string[] | undefined;
                   if (!relations)
                     throw new InternalError(
                       `No relations found on model ${clazz.name}`
                     );
                   const crossRelationKey = relations.find((r) => {
-                    const meta: ExtendedRelationsMetadata = Model.relations(
+                    const meta: ExtendedRelationsMetadata = modelRelations(
                       clazz as any,
                       r as any
                     );
@@ -2459,7 +2464,9 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
                 (model: any) => {
                   if (typeof clazz === "function" && !(clazz as any).name)
                     clazz = (clazz as any)();
-                  const relations = Metadata.relations(clazz as Constructor);
+                  const relations = metadataRelations(
+                    clazz as Constructor
+                  ) as string[] | undefined;
 
                   let crossRelationKey = Model.pk(clazz);
 
@@ -2467,7 +2474,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
 
                   crossRelationKey =
                     relations.find((r) => {
-                      const meta: ExtendedRelationsMetadata = Model.relations(
+                      const meta: ExtendedRelationsMetadata = modelRelations(
                         clazz as any,
                         r as any
                       );

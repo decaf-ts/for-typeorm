@@ -1,4 +1,8 @@
-import { ExtendedRelationsMetadata } from "@decaf-ts/core";
+import {
+  ExtendedRelationsMetadata,
+  metadataRelations,
+  relations as modelRelations,
+} from "@decaf-ts/core";
 import { InternalError } from "@decaf-ts/db-decorators";
 import { Constructor, Metadata } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
@@ -39,17 +43,17 @@ export function splitEagerRelations<M extends Model>(
   m: Constructor<M>,
   cache: Record<string, any> = {}
 ): { nonEager: string[]; relations: string[] } {
-  const rels = Model.relations(m);
+  const rels = modelRelations(m);
   cache[m.name] = cache[m.name] || undefined;
   if (cache[m.name]) {
     return cache[m.name];
   }
   const relations = rels.reduce(
     (accum: { relations: string[]; nonEager: string[] }, attr) => {
-      const decorator: ExtendedRelationsMetadata = Metadata.relations(
+      const decorator: ExtendedRelationsMetadata = metadataRelations(
         m,
         attr as any
-      );
+      ) as ExtendedRelationsMetadata;
 
       const eager = decorator.populate;
       let clazz = decorator.class;

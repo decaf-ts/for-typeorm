@@ -61,7 +61,7 @@ Architecture and responsibilities
 Typical usage flow
 
 1. Initialize and decorate
-   - Import from `@decaf-ts/for-typeorm` index. It calls TypeORMAdapter.decoration() on import to ensure decorators are wired.
+   - Import from `@decaf-ts/for-typeorm` index. It calls TypeORMAdapter.decoration() on import to ensure decorators are wired. Import no longer registers the package version in `Metadata.libraries()`, and no explicit install facade is needed.
 2. Configure adapter and data source
    - Construct a TypeORMAdapter with DataSourceOptions, then initialize/connect.
 3. Define models with decaf-ts decorators, keeping it consistent decorators:

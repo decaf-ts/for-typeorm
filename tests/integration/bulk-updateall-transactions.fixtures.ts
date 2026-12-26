@@ -12,6 +12,7 @@ import {
   pk,
   Repository,
   table,
+  tableName,
   transactional,
   unique,
   updatedAt,
@@ -385,7 +386,7 @@ interface BulkHarness {
   removeDeleteGuard: () => Promise<void>;
 }
 
-const MYSQL_TABLES = ALL_MODELS.map((m) => Model.tableName(m));
+const MYSQL_TABLES = ALL_MODELS.map((m) => tableName(m));
 
 export function createPostgresHarness(): () => Promise<BulkHarness> {
   return async () => {

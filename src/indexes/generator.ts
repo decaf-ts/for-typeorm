@@ -1,4 +1,11 @@
-import { IndexMetadata, OrderDirection, PersistenceKeys } from "@decaf-ts/core";
+import {
+  IndexMetadata,
+  OrderDirection,
+  PersistenceKeys,
+  defaultQueryAttributes as modelDefaultQueryAttributes,
+  indexes as modelIndexesOf,
+  tableName as modelTableName,
+} from "@decaf-ts/core";
 import { TypeORMKeys } from "../constants";
 import { DefaultSeparator } from "@decaf-ts/db-decorators";
 import { Constructor } from "@decaf-ts/decoration";
@@ -91,12 +98,12 @@ export function generateIndexes<M extends Model>(
   };
 
   models.forEach((m) => {
-    const ind: Record<string, IndexMetadata> = Model.indexes(m);
+    const ind: Record<string, IndexMetadata> = modelIndexesOf(m);
     Object.entries(ind).forEach(([key, value]) => {
       const k = Object.keys(value)[0];
 
       let { compositions } = (value as any)[k];
-      const tableName = Model.tableName(m);
+      const tableName = modelTableName(m);
       compositions = compositions || [];
 
       function generate() {
@@ -114,19 +121,19 @@ export function generateIndexes<M extends Model>(
     });
     let defaultQueryAttrs: string[];
     try {
-      defaultQueryAttrs = Model.defaultQueryAttributes(m);
+      defaultQueryAttrs = modelDefaultQueryAttributes(m);
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
     } catch (err: unknown) {
       defaultQueryAttrs = [];
     }
     defaultQueryAttrs.forEach((attr) => {
       const defaultName = generateIndexName([
-        Model.tableName(m),
+        modelTableName(m),
         attr,
         "defaultQuery",
       ]);
       indexes[defaultName] = {
-        query: `CREATE INDEX ${defaultName} ON ${Model.tableName(m)} (${attr});`,
+        query: `CREATE INDEX ${defaultName} ON ${modelTableName(m)} (${attr});`,
         values: [],
       };
     });

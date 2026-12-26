@@ -15,6 +15,7 @@ import {
   pk,
   Repository,
   table,
+  tableName,
 } from "@decaf-ts/core";
 import { Constructor, Metadata, uses } from "@decaf-ts/decoration";
 import { Model, model, ModelArg, required } from "@decaf-ts/decorator-validation";
@@ -565,7 +566,7 @@ describe("TypeORM remove() cascade matrix (Postgres + MySQL)", () => {
       const tableNameOf = (modelOrConstructor: any): string => {
         if (typeof modelOrConstructor === "string") return modelOrConstructor;
         try {
-          return Model.tableName(modelOrConstructor);
+          return tableName(modelOrConstructor);
         } catch {
           return modelOrConstructor?.name ?? `${modelOrConstructor}`;
         }

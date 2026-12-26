@@ -1,7 +1,5 @@
 import { detectTypeORMDriver, TypeORMDriver } from "./types";
-import { Metadata } from "@decaf-ts/decoration";
 import { TypeORMAdapter } from "./TypeORMAdapter";
-import "@decaf-ts/core";
 export * from "./indexes";
 export * from "./query";
 export * from "./sequences";
@@ -59,4 +57,3 @@ export const FULL_VERSION = "##FULL_VERSION##";
 export const PACKAGE_NAME = "##PACKAGE##";
 
 export { detectTypeORMDriver, TypeORMDriver };
-Metadata.registerLibrary(PACKAGE_NAME, VERSION);

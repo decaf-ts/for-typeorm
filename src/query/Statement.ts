@@ -10,6 +10,7 @@ import {
   QueryError,
   Statement,
   UnsupportedError,
+  tableName as modelTableName,
 } from "@decaf-ts/core";
 import { Model } from "@decaf-ts/decorator-validation";
 import { translateOperators } from "./translate";
@@ -116,7 +117,7 @@ export class TypeORMStatement<M extends Model, R> extends Statement<
    *   Statement-->>Statement: Return query
    */
   protected build(): TypeORMQuery<M> {
-    const tableName = Model.tableName(this.fromSelector);
+    const tableName = modelTableName(this.fromSelector);
 
     const q: TypeORMQuery<M, SelectQueryBuilder<M>> = {
       query: this.lockAwareRepository()
@@ -271,7 +272,7 @@ export class TypeORMStatement<M extends Model, R> extends Statement<
       if (this.whereCondition)
         transformedQuery.where = this.parseConditionForPagination(
           this.whereCondition,
-          Model.tableName(this.fromSelector)
+          modelTableName(this.fromSelector)
         );
 
       if (this.orderBySelectors && this.orderBySelectors.length) {
@@ -384,7 +385,7 @@ export class TypeORMStatement<M extends Model, R> extends Statement<
       return results;
     }
 
-    const tableName = Model.tableName(this.fromSelector);
+    const tableName = modelTableName(this.fromSelector);
     const groupKeys = this.groupBySelectors.map(
       (s) => `${tableName}_${s as string}`
     );
