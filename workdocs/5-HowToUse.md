@@ -3,7 +3,7 @@
 This guide provides practical, TypeScript examples for the public APIs exported by `@decaf-ts/for-typeorm`.
 
 Notes:
-- Importing from `@decaf-ts/for-typeorm` runs `TypeORMAdapter.decoration()` automatically, wiring Decaf decorators to TypeORM metadata.
+- Importing from `@decaf-ts/for-typeorm` runs `TypeORMAdapter.decoration()` automatically, wiring Decaf decorators to TypeORM metadata, and sets the current adapter flavour to `TypeORMFlavour`. This intentional load-time registration is declared in `package.json` `sideEffects` (root and `TypeORMAdapter` ESM/CJS entries).
 - Importing the package no longer registers `@decaf-ts/for-typeorm` in `Metadata.libraries()` (and no longer imports `@decaf-ts/core` for static metadata reads); the adapter uses core's free introspection functions internally. There is no `installX()` facade for this package; if you need the library listed, register it explicitly with `Metadata.registerLibrary` (and `Metadata.allowReregistration(true)` if needed).
 - Examples mirror the usage found in the package tests under `for-typeorm/tests`.
 
@@ -726,7 +726,7 @@ Keep the TaskEngine on a dedicated `RamAdapter` alias that never overlaps migrat
 
 ## FAQ / Known Issues
 
-- **Do I import TypeORM decorators?** No. Import `@decaf-ts/for-typeorm` (which runs `TypeORMAdapter.decoration()`) and use Decaf decorators (`@model`, `@table`, `@pk`, `@column`, relations, `@date`). The TypeORM decorator overrides in `src/overrides` are internal.
+- **Do I import TypeORM decorators?** No. Import `@decaf-ts/for-typeorm` (which runs `TypeORMAdapter.decoration()` and sets the current adapter flavour to `TypeORMFlavour`) and use Decaf decorators (`@model`, `@table`, `@pk`, `@column`, relations, `@date`). The TypeORM decorator overrides in `src/overrides` are internal. This intentional load-time registration is declared in `package.json` `sideEffects` (root and `TypeORMAdapter` ESM/CJS entries).
 - **`nativeRepository()` does not exist.** Use `repo.nativeRepo()` for the TypeORM `Repository` and `repo.queryBuilder()` for a `QueryBuilder`.
 - **Which adapters are supported?** The decorator mapping targets TypeORM drivers; sequence helpers and regex conversion assume PostgreSQL. MySQL/SQLite support is limited to what TypeORM supports for CRUD.
 - **Why is `TypeORMEventSubscriber` not importable?** It is an internal subscriber; use `repo.observe(observer)` or `adapter.observe(observer)` and let `TypeORMDispatch` wire the subscriber.
