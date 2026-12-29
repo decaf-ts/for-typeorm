@@ -3,8 +3,8 @@
 This guide provides practical, TypeScript examples for the public APIs exported by `@decaf-ts/for-typeorm`.
 
 Notes:
-- Importing from `@decaf-ts/for-typeorm` runs `TypeORMAdapter.decoration()` automatically, wiring Decaf decorators to TypeORM metadata, and sets the current adapter flavour to `TypeORMFlavour`. This intentional load-time registration is declared in `package.json` `sideEffects` (root and `TypeORMAdapter` ESM/CJS entries).
-- Importing the package no longer registers `@decaf-ts/for-typeorm` in `Metadata.libraries()` (and no longer imports `@decaf-ts/core` for static metadata reads); the adapter uses core's free introspection functions internally. There is no `installX()` facade for this package; if you need the library listed, register it explicitly with `Metadata.registerLibrary` (and `Metadata.allowReregistration(true)` if needed).
+- Importing from `@decaf-ts/for-typeorm` runs `TypeORMAdapter.decoration()` automatically, wiring Decaf decorators to TypeORM metadata, sets the current adapter flavour to `TypeORMFlavour`, and registers `@decaf-ts/for-typeorm` in `Metadata.libraries()` via `Metadata.registerLibrary`. This static import-time contract is declared in `package.json` `sideEffects` (root and `TypeORMAdapter` ESM/CJS entries).
+- The package imports `@decaf-ts/core` and reads core metadata through the restored `Model.*` statics (for example `Model.tableName`, `Model.columnName`, `Model.relations`, `Model.sequenceName`), not free introspection functions. There is no `installX()` facade and no separate setup step.
 - Examples mirror the usage found in the package tests under `for-typeorm/tests`.
 
 ## Setup the adapter and DataSource

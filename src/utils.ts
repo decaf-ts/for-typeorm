@@ -1,8 +1,4 @@
-import {
-  ExtendedRelationsMetadata,
-  metadataRelations,
-  relations as modelRelations,
-} from "@decaf-ts/core";
+import { ExtendedRelationsMetadata } from "@decaf-ts/core";
 import { InternalError } from "@decaf-ts/db-decorators";
 import { Constructor, Metadata } from "@decaf-ts/decoration";
 import { Model } from "@decaf-ts/decorator-validation";
@@ -39,21 +35,28 @@ export function convertJsRegexToPostgres(jsRegex: RegExp | string): string {
   return pattern;
 }
 
+/**
+ * @description Splits a model's relation names into eager and non-eager groups.
+ * @summary Splits a model's relation names into eager and non-eager groups.
+ * @param {any} m - The m input.
+ * @param {any} cache - The cache input.
+ * @returns {any} The resulting value.
+ */
 export function splitEagerRelations<M extends Model>(
   m: Constructor<M>,
   cache: Record<string, any> = {}
 ): { nonEager: string[]; relations: string[] } {
-  const rels = modelRelations(m);
+  const rels = Model.relations(m);
   cache[m.name] = cache[m.name] || undefined;
   if (cache[m.name]) {
     return cache[m.name];
   }
   const relations = rels.reduce(
     (accum: { relations: string[]; nonEager: string[] }, attr) => {
-      const decorator: ExtendedRelationsMetadata = metadataRelations(
+      const decorator: ExtendedRelationsMetadata = Metadata.relations(
         m,
         attr as any
-      ) as ExtendedRelationsMetadata;
+      );
 
       const eager = decorator.populate;
       let clazz = decorator.class;

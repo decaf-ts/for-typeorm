@@ -17,10 +17,8 @@ import {
   oneToOneOnUpdate,
   pk,
   populate,
-  relations,
   Repository,
   table,
-  tableName,
 } from "@decaf-ts/core";
 import { uses } from "@decaf-ts/decoration";
 import {
@@ -441,7 +439,7 @@ describe("TypeORM relation-cascade delegation (Postgres + MySQL)", () => {
 
         await parents.update(parent(pid, [retainedId] as any), ctx);
 
-        const relationMeta = relations(RcParent, "children") as any;
+        const relationMeta = Model.relations(RcParent, "children") as any;
         const probe = parent(pid, [retainedId] as any);
         await populate.call(parents, ctx, relationMeta, "children", probe);
         const ids = (probe.children ?? []).map((c: any) => `${c.id ?? c}`);
@@ -475,7 +473,7 @@ describe("TypeORM relation-cascade delegation (Postgres + MySQL)", () => {
 
         const readSpy = jest.spyOn(TypeORMAdapter.prototype, "read");
         try {
-          const relationMeta = relations(RcParent, "children") as any;
+          const relationMeta = Model.relations(RcParent, "children") as any;
           const probe = parent(pid, [retainedId] as any);
           await populate.call(parents, ctx, relationMeta, "children", probe);
           expect((probe.children ?? []).length).toBe(1);
@@ -569,7 +567,7 @@ describe("TypeORM relation-cascade delegation (Postgres + MySQL)", () => {
         const oldModel = await singles.read(pid);
         const retained = singleParent(pid, { single: undefined });
         const cascadeCtx = await updateContext(RcSingleParent);
-        const singleMeta = relations(RcSingleParent, "single") as any;
+        const singleMeta = Model.relations(RcSingleParent, "single") as any;
         const updateSpy = jest.spyOn(TypeORMAdapter.prototype, "update");
         // eslint-disable-next-line no-useless-assignment
         let updateCalls: any[] = [];
@@ -624,7 +622,7 @@ describe("TypeORM relation-cascade delegation (Postgres + MySQL)", () => {
         const oldModel = await singles.read(pid);
         const retained = singleParent(pid, { many: undefined });
         const cascadeCtx = await updateContext(RcSingleParent);
-        const manyMeta = relations(RcSingleParent, "many") as any;
+        const manyMeta = Model.relations(RcSingleParent, "many") as any;
         const updateSpy = jest.spyOn(TypeORMAdapter.prototype, "update");
         try {
           await manyToOneOnUpdate.call(
@@ -806,7 +804,7 @@ describe("TypeORM relation-cascade delegation (Postgres + MySQL)", () => {
       database: "alfred",
     });
 
-    const mysqlTables = MODELS.map((m) => tableName(m));
+    const mysqlTables = MODELS.map((m) => Model.tableName(m));
 
     const dropAll = async () => {
       await con.query("SET FOREIGN_KEY_CHECKS = 0");

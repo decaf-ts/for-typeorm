@@ -13,7 +13,6 @@ import {
   oneToMany,
   pk,
   populate,
-  relations,
   Repository,
   table,
 } from "@decaf-ts/core";
@@ -373,7 +372,7 @@ describe("TypeORM populate-cache cascade delete regression", () => {
 
     const readSpy = jest.spyOn(TypeORMAdapter.prototype, "read");
     try {
-      const relationMeta = relations(
+      const relationMeta = Model.relations(
         PopParent,
         "children"
       ) as any;
@@ -455,7 +454,7 @@ describe("TypeORM populate-cache cascade delete regression", () => {
     expect(ids).toEqual([retainedId]);
     expect(ids).not.toContain(removedId);
 
-    const relationMeta = relations(PopParent, "children") as any;
+    const relationMeta = Model.relations(PopParent, "children") as any;
     const probe = new PopParent({ id: pid, children: [retainedId] } as any);
     const readSpy = jest.spyOn(TypeORMAdapter.prototype, "read");
     try {
@@ -587,7 +586,7 @@ describe("TypeORM populate-cache cascade delete regression", () => {
 
       const readSpy = jest.spyOn(TypeORMAdapter.prototype, "read");
       try {
-        const relationMeta = relations(PopParent, "tags") as any;
+        const relationMeta = Model.relations(PopParent, "tags") as any;
         const probe = new PopParent({ id: pid, tags: [retainedId] } as any);
         await populate.call(repo, ctx, relationMeta, "tags", probe);
 
@@ -682,7 +681,7 @@ describe("TypeORM populate-cache cascade delete regression", () => {
     });
 
     it("maps Cascade.CASCADE to ON UPDATE CASCADE / ON DELETE SET NULL in the Postgres FK", async () => {
-      const cascadeMeta = relations(PopParent, "children") as any;
+      const cascadeMeta = Model.relations(PopParent, "children") as any;
       expect(cascadeMeta.cascade.update).toBe(Cascade.CASCADE);
       expect(cascadeMeta.cascade.delete).toBe(Cascade.CASCADE);
 
@@ -692,7 +691,7 @@ describe("TypeORM populate-cache cascade delete regression", () => {
       // upgraded to the union of both sides while the declared child-side
       // cascade stays NONE. Assert both halves so this cannot silently regress
       // to NO ACTION and so the check is not satisfied by declaration alone.
-      const childMeta = relations(PopChild, "parent") as any;
+      const childMeta = Model.relations(PopChild, "parent") as any;
       expect(childMeta.cascade.update).toBe(Cascade.NONE);
       expect(childMeta.cascade.delete).toBe(Cascade.NONE);
 
@@ -706,10 +705,10 @@ describe("TypeORM populate-cache cascade delete regression", () => {
     });
 
     it("maps Cascade.NONE to NO ACTION in the Postgres FK", async () => {
-      const keepMeta = relations(PopParent, "keepChildren") as any;
+      const keepMeta = Model.relations(PopParent, "keepChildren") as any;
       expect(keepMeta.cascade.update).toBe(Cascade.NONE);
       expect(keepMeta.cascade.delete).toBe(Cascade.NONE);
-      const keepChildMeta = relations(PopKeepChild, "parent") as any;
+      const keepChildMeta = Model.relations(PopKeepChild, "parent") as any;
       expect(keepChildMeta.cascade.update).toBe(Cascade.NONE);
       expect(keepChildMeta.cascade.delete).toBe(Cascade.NONE);
 

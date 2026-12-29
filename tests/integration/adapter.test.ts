@@ -24,13 +24,11 @@ let adapter: TypeORMAdapter;
 
 import {
   column,
-  columnName,
   createdBy,
   Observer,
   pk,
   Repository,
   table,
-  tableName,
   unique,
   updatedBy,
 } from "@decaf-ts/core";
@@ -183,9 +181,9 @@ describe("Adapter Integration", () => {
     });
     const keys = Object.keys(tm)
       .filter((k, i) => indexes.includes(i))
-      .map((k) => columnName(tm, k));
+      .map((k) => Model.columnName(tm, k));
     const response = await adapter.raw({
-      query: `INSERT INTO ${tableName(TestModel)} (${keys.join(", ")}) VALUES (${values.map((v, i) => `$${i + 1}`)}) RETURNING *;`,
+      query: `INSERT INTO ${Model.tableName(TestModel)} (${keys.join(", ")}) VALUES (${values.map((v, i) => `$${i + 1}`)}) RETURNING *;`,
       values: values,
     });
     expect(response).toBeDefined();
@@ -225,7 +223,7 @@ $$ LANGUAGE plpgsql;`
     expect(created.hasErrors()).toBeUndefined();
     // await new Promise((resolve) => setTimeout(resolve, 10000));
     // expect(mock).toHaveBeenCalledWith(
-    //   tableName(TestModel),
+    //   Model.tableName(TestModel),
     //   OperationKeys.CREATE,
     //   [model.id]
     // );

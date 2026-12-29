@@ -30,11 +30,6 @@ import {
   Repository,
   Sequence,
   type SequenceOptions,
-  columnName as modelColumnName,
-  metadataRelations,
-  relations as modelRelations,
-  sequenceName as modelSequenceName,
-  tableName as modelTableName,
 } from "@decaf-ts/core";
 import { reservedAttributes, TypeORMFlavour } from "./constants";
 import {
@@ -132,6 +127,10 @@ import { PrimaryColumn } from "./overrides/PrimaryColumn";
 import { Entity } from "./overrides/Entity";
 import { PostgresDataSourceOptions } from "typeorm/driver/postgres/PostgresDataSourceOptions";
 
+/**
+ * @description Context type used during a TypeORM adapter operation.
+ * @summary Context type used during a TypeORM adapter operation.
+ */
 export type TypeORMContext = Context<TypeORMFlags>;
 
 /**
@@ -261,6 +260,16 @@ function reconcileRelationCascadeActions(): void {
   }
 }
 
+/**
+ * @description Marks a property to record the creating or updating user in TypeORM.
+ * @summary Marks a property to record the creating or updating user in TypeORM.
+ * @param {any} this - The this input.
+ * @param {any} context - The context input.
+ * @param {any} data - The data input.
+ * @param {any} key - The key input.
+ * @param {any} model - The model input.
+ * @returns {any} The resulting value.
+ */
 export async function createdByOnTypeORMCreateUpdate<
   M extends Model,
   R extends TypeORMRepository<M>,
@@ -566,7 +575,7 @@ export class TypeORMAdapter extends Adapter<
     m: Constructor<M>,
     model: Record<string, any>
   ): Record<string, any> {
-    const relations = modelRelations(m);
+    const relations = Model.relations(m);
     if (!Array.isArray(relations) || !relations.length) return model;
 
     let record: Record<string, any> = model;
@@ -575,7 +584,7 @@ export class TypeORMAdapter extends Adapter<
       if (!Array.isArray(value) || !value.length) continue;
       if (!value.some((el) => el !== null && typeof el !== "object")) continue;
 
-      const meta = modelRelations(
+      const meta = Model.relations(
         m,
         key as keyof M
       ) as ExtendedRelationsMetadata;
@@ -721,7 +730,7 @@ export class TypeORMAdapter extends Adapter<
       });
       if (existing) {
         throw new ConflictError(
-          `Record already exists in table ${modelTableName(m)} with id: ${id}`
+          `Record already exists in table ${Model.tableName(m)} with id: ${id}`
         );
       }
     }
@@ -916,7 +925,7 @@ export class TypeORMAdapter extends Adapter<
       if (typeof direct !== "undefined" && direct !== null) return direct;
       let columnName: string | undefined;
       try {
-        columnName = modelColumnName(clazz, pk as any);
+        columnName = Model.columnName(clazz, pk as any);
       } catch {
         columnName = undefined;
       }
@@ -1047,7 +1056,7 @@ export class TypeORMAdapter extends Adapter<
     chunkSize: number
   ): Promise<Record<string, any>[]> {
     const pk = Model.pk(clazz) as string;
-    const tableLabel = modelTableName(clazz);
+    const tableLabel = Model.tableName(clazz);
     const records: Record<string, any>[] = [];
     for (const chunk of this.chunkItems(keys, chunkSize)) {
       const chunkRecords = await this.readAll(clazz, chunk, ctx);
@@ -1081,7 +1090,7 @@ export class TypeORMAdapter extends Adapter<
       throw new ValidationError("Ids and models must have the same length");
     if (!model.length) return [];
     const { ctx, log } = this.logCtx(args, this.createAll);
-    const tableLabel = modelTableName(m);
+    const tableLabel = Model.tableName(m);
     log.debug(`Creating ${id.length} entries ${tableLabel} table`);
 
     try {
@@ -1132,7 +1141,7 @@ export class TypeORMAdapter extends Adapter<
   ): Promise<Record<string, any>[]> {
     if (!id.length) return [];
     const { ctx, log } = this.logCtx(args, this.readAll);
-    const tableLabel = modelTableName(m);
+    const tableLabel = Model.tableName(m);
     log.debug(`Reading ${id.length} entries ${tableLabel} table`);
 
     try {
@@ -1158,7 +1167,7 @@ export class TypeORMAdapter extends Adapter<
     if (!ids || ids.length !== model.length)
       throw new InternalError("Ids and models must have the same length");
     const { log, ctx, ctxArgs } = this.logCtx(args, this.updateAll);
-    const tableLabel = modelTableName(clazz);
+    const tableLabel = Model.tableName(clazz);
     log.debug(`Updating ${ids.length} entries ${tableLabel} table`);
     const pkProp = Model.pk(clazz) as string;
     const pkValues = model.map((record, i) =>
@@ -1337,7 +1346,7 @@ export class TypeORMAdapter extends Adapter<
   ): Promise<Record<string, any>[]> {
     if (!ids.length) return [];
     const { ctx, ctxArgs, log } = this.logCtx(args, this.deleteAll);
-    const tableLabel = modelTableName(m);
+    const tableLabel = Model.tableName(m);
     log.debug(`Deleting ${ids.length} entries from ${tableLabel} table`);
     try {
       return await this.runInBulkTransaction(ctx, async () => {
@@ -1856,7 +1865,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
     options: RelationsMetadata,
     driver: TypeORMDriver
   ) {
-    const tableName = modelTableName(clazz);
+    const tableName = Model.tableName(clazz);
     const { cascade } = options;
     const cascadeStr = `${cascade.update ? " ON UPDATE CASCADE" : ""}${cascade.delete ? " ON DELETE CASCADE" : ""}`;
     switch (`relations${key}`) {
@@ -1908,7 +1917,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
               name ||
               (() => {
                 try {
-                  return modelTableName(ctor as Constructor<Model>);
+                  return Model.tableName(ctor as Constructor<Model>);
                 } catch {
                   return ctor?.name;
                 }
@@ -1929,7 +1938,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
           const tableName =
             (() => {
               try {
-                return modelTableName(ctor as Constructor<Model>);
+                return Model.tableName(ctor as Constructor<Model>);
               } catch {
                 return ctor?.name;
               }
@@ -1987,7 +1996,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
 
         if (options.generated) {
           const name =
-            options.name || modelSequenceName(original.constructor, "pk");
+            options.name || Model.sequenceName(original.constructor, "pk");
           const conf = {
             name: name,
           };
@@ -2377,15 +2386,15 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
                 (model: any) => {
                   if (typeof clazz === "function" && !(clazz as any).name)
                     clazz = (clazz as any)();
-                  const relations = metadataRelations(
+                  const relations = Metadata.relations(
                     clazz as Constructor<any>
-                  ) as string[] | undefined;
+                  );
                   if (!relations)
                     throw new InternalError(
                       `No relations found on model ${clazz.name}`
                     );
                   const crossRelationKey = relations.find((r) => {
-                    const meta: ExtendedRelationsMetadata = modelRelations(
+                    const meta: ExtendedRelationsMetadata = Model.relations(
                       clazz as any,
                       r as any
                     );
@@ -2464,9 +2473,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
                 (model: any) => {
                   if (typeof clazz === "function" && !(clazz as any).name)
                     clazz = (clazz as any)();
-                  const relations = metadataRelations(
-                    clazz as Constructor
-                  ) as string[] | undefined;
+                  const relations = Metadata.relations(clazz as Constructor);
 
                   let crossRelationKey = Model.pk(clazz);
 
@@ -2474,7 +2481,7 @@ $$ LANGUAGE plpgsql SECURITY DEFINER
 
                   crossRelationKey =
                     relations.find((r) => {
-                      const meta: ExtendedRelationsMetadata = modelRelations(
+                      const meta: ExtendedRelationsMetadata = Model.relations(
                         clazz as any,
                         r as any
                       );

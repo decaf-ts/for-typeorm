@@ -1,11 +1,4 @@
-import {
-  IndexMetadata,
-  OrderDirection,
-  PersistenceKeys,
-  defaultQueryAttributes as modelDefaultQueryAttributes,
-  indexes as modelIndexesOf,
-  tableName as modelTableName,
-} from "@decaf-ts/core";
+import { IndexMetadata, OrderDirection, PersistenceKeys } from "@decaf-ts/core";
 import { TypeORMKeys } from "../constants";
 import { DefaultSeparator } from "@decaf-ts/db-decorators";
 import { Constructor } from "@decaf-ts/decoration";
@@ -87,6 +80,12 @@ function quoteIdentifier(identifier: string) {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
+/**
+ * @description Generates TypeORM index definitions from model metadata.
+ * @summary Generates TypeORM index definitions from model metadata.
+ * @param {any} models - The models input.
+ * @returns {any} The resulting value.
+ */
 export function generateIndexes<M extends Model>(
   models: Constructor<M>[]
 ): TypeORMQuery[] {
@@ -98,12 +97,12 @@ export function generateIndexes<M extends Model>(
   };
 
   models.forEach((m) => {
-    const ind: Record<string, IndexMetadata> = modelIndexesOf(m);
+    const ind: Record<string, IndexMetadata> = Model.indexes(m);
     Object.entries(ind).forEach(([key, value]) => {
       const k = Object.keys(value)[0];
 
       let { compositions } = (value as any)[k];
-      const tableName = modelTableName(m);
+      const tableName = Model.tableName(m);
       compositions = compositions || [];
 
       function generate() {
@@ -121,19 +120,19 @@ export function generateIndexes<M extends Model>(
     });
     let defaultQueryAttrs: string[];
     try {
-      defaultQueryAttrs = modelDefaultQueryAttributes(m);
+      defaultQueryAttrs = Model.defaultQueryAttributes(m);
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
     } catch (err: unknown) {
       defaultQueryAttrs = [];
     }
     defaultQueryAttrs.forEach((attr) => {
       const defaultName = generateIndexName([
-        modelTableName(m),
+        Model.tableName(m),
         attr,
         "defaultQuery",
       ]);
       indexes[defaultName] = {
-        query: `CREATE INDEX ${defaultName} ON ${modelTableName(m)} (${attr});`,
+        query: `CREATE INDEX ${defaultName} ON ${Model.tableName(m)} (${attr});`,
         values: [],
       };
     });

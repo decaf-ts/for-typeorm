@@ -4,11 +4,6 @@ import {
   MaybeContextualArg,
   Repository,
   Adapter,
-  generatedBySequence as modelGeneratedBySequence,
-  relations as modelRelations,
-  sequenceFor as modelSequenceFor,
-  sequenceName as modelSequenceName,
-  tableName as modelTableName,
 } from "@decaf-ts/core";
 import {
   BulkCrudOperationKeys,
@@ -27,6 +22,17 @@ import type { TypeORMAdapter, TypeORMContext } from "./TypeORMAdapter";
 import { DataSourceOptions } from "typeorm/data-source/DataSourceOptions";
 import { TypeORMQuery } from "./types";
 
+/**
+ * @description Recursively enforces db-decorator metadata across a model and its relations.
+ * @summary Recursively enforces db-decorator metadata across a model and its relations.
+ * @param {any} repo - The repo input.
+ * @param {any} context - The context input.
+ * @param {any} model - The model input.
+ * @param {any} operation - The operation input.
+ * @param {any} prefix - The prefix input.
+ * @param {any} oldModel - The oldModel input.
+ * @returns {any} The resulting value.
+ */
 export async function enforceDbDecoratorsRecursive<
   M extends Model<true | false>,
   R extends IRepository<M, any>,
@@ -257,7 +263,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.create
     ) as ContextualizedArgs<TypeORMContext>;
     log.debug(
-      `Creating new ${this.class.name} in table ${modelTableName(this.class)}`
+      `Creating new ${this.class.name} in table ${Model.tableName(this.class)}`
     );
     const { id, transient } = this.adapter.prepare(model, false, ctx);
     const record = await this.adapter.create(
@@ -327,7 +333,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.read
     ) as ContextualizedArgs<TypeORMContext>;
     log.debug(
-      `reading ${this.class.name} from table ${modelTableName(this.class)} with pk ${this.pk as string}`
+      `reading ${this.class.name} from table ${Model.tableName(this.class)} with pk ${this.pk as string}`
     );
 
     const m = await this.adapter.read(
@@ -399,7 +405,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       const errors = await Promise.resolve(
         model.hasErrors(
           oldModel,
-          ...modelRelations(this.class),
+          ...Model.relations(this.class),
           ...propsToIgnore
         )
       );
@@ -425,7 +431,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
     ) as ContextualizedArgs<TypeORMContext>;
     const { id, transient } = this.adapter.prepare(model, false, ctx);
     log.debug(
-      `updating ${this.class.name} in table ${modelTableName(this.class)} with id ${id}`
+      `updating ${this.class.name} in table ${Model.tableName(this.class)} with id ${id}`
     );
     const record = await this.adapter.update(
       Metadata.constr(this.class),
@@ -469,7 +475,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.delete
     ) as ContextualizedArgs<TypeORMContext>;
     log.debug(
-      `deleting new ${this.class.name} in table ${modelTableName(this.class)} with pk ${id}`
+      `deleting new ${this.class.name} in table ${Model.tableName(this.class)} with pk ${id}`
     );
 
     const m = await this.adapter.delete(
@@ -515,10 +521,10 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       `handlerSetting: ${ignoreHandlers}, validationSetting: ${ignoreValidate}`
     );
     if (!models.length) return [models, ...ctxArgs];
-    const opts = modelSequenceFor(models[0]);
+    const opts = Model.sequenceFor(models[0]);
     let ids: (string | number | bigint | undefined)[] = [];
-    if (modelGeneratedBySequence(this.class)) {
-      if (!opts.name) opts.name = modelSequenceName(models[0], "pk");
+    if (Model.generatedBySequence(this.class)) {
+      if (!opts.name) opts.name = Model.sequenceName(models[0], "pk");
       ids = await (
         await this.adapter.Sequence(opts, this._overrides)
       ).range(models.length, ...ctxArgs);
@@ -596,7 +602,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.createAll
     ) as ContextualizedArgs<TypeORMContext>;
     log.debug(
-      `Creating ${models.length} new ${this.class.name} in table ${modelTableName(this.class)}`
+      `Creating ${models.length} new ${this.class.name} in table ${Model.tableName(this.class)}`
     );
 
     const prepared = models.map((m) => this.adapter.prepare(m, false, ctx));
@@ -653,7 +659,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.readAll
     ) as ContextualizedArgs<TypeORMContext>;
     log.debug(
-      `reading ${keys.length} ${this.class.name} in table ${modelTableName(this.class)}`
+      `reading ${keys.length} ${this.class.name} in table ${Model.tableName(this.class)}`
     );
 
     const records = await this.adapter.readAll(
@@ -773,7 +779,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.updateAll
     ) as ContextualizedArgs<TypeORMContext>;
     log.verbose(
-      `Updating ${models.length} new ${this.class.name} in table ${modelTableName(this.class)}`
+      `Updating ${models.length} new ${this.class.name} in table ${Model.tableName(this.class)}`
     );
 
     const records = models.map((m) => this.adapter.prepare(m, false, ctx));
@@ -837,7 +843,7 @@ export class TypeORMRepository<M extends Model<boolean>> extends Repository<
       this.create
     ) as ContextualizedArgs<TypeORMContext>;
     log.debug(
-      `deleting ${keys.length} ${this.class.name} in table ${modelTableName(this.class)}`
+      `deleting ${keys.length} ${this.class.name} in table ${Model.tableName(this.class)}`
     );
 
     const results = await this.adapter.deleteAll(
