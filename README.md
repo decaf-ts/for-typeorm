@@ -33,7 +33,7 @@ A thin, focused TypeORM-backed adapter that plugs Decaf.ts models, repositories 
 
 Documentation available [here](https://decaf-ts.github.io/for-typeorm/)
 
-Minimal size: 151.7 KB kb gzipped
+Minimal size: 18.5 KB kb gzipped
 
 
 # Decaf.ts for TypeORM — Detailed Description
